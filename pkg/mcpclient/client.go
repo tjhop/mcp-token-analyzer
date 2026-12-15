@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -35,13 +36,22 @@ type Client struct {
 	Name string // Server identifier for multi-server output
 }
 
-func newMCPClient() *mcp.Client {
-	mcpClient := mcp.NewClient(&mcp.Implementation{
+// newMCPClient creates the underlying SDK client. The SDK drops tools it
+// considers invalid (e.g. malformed x-mcp-header annotations) from list
+// results and reports them only through its logger, so without one the
+// analysis would undercount with no explanation.
+func newMCPClient(opts *ClientOptions) *mcp.Client {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	if opts != nil && opts.Name != "" {
+		logger = logger.With("server", opts.Name)
+	}
+
+	return mcp.NewClient(&mcp.Implementation{
 		Name:    "mcp-token-analyzer",
 		Version: version.Version,
-	}, nil)
-
-	return mcpClient
+	}, &mcp.ClientOptions{
+		Logger: logger,
+	})
 }
 
 // NewStdioClient creates an MCP client that connects via stdio by executing the given command.
@@ -66,7 +76,7 @@ func NewStdioClient(ctx context.Context, command string, args []string, opts *Cl
 		Command: cmd,
 	}
 
-	mcpClient := newMCPClient()
+	mcpClient := newMCPClient(opts)
 	session, err := mcpClient.Connect(ctx, transport, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect MCP client and establish session: %w", err)
@@ -114,9 +124,13 @@ func NewHTTPClient(ctx context.Context, endpoint string, opts *ClientOptions) (*
 	transport := &mcp.StreamableClientTransport{
 		Endpoint:   endpoint,
 		HTTPClient: httpClient,
+		// The analyzer never consumes server-initiated messages, and the
+		// long-lived GET stream would be cut off by the HTTP client timeout
+		// on legacy stateful servers.
+		DisableStandaloneSSE: true,
 	}
 
-	mcpClient := newMCPClient()
+	mcpClient := newMCPClient(opts)
 	session, err := mcpClient.Connect(ctx, transport, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to MCP server at %s: %w", endpoint, err)

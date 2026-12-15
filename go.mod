@@ -5,7 +5,7 @@ go 1.25.2
 require (
 	github.com/alecthomas/kingpin/v2 v2.4.0
 	github.com/aquasecurity/table v1.11.0
-	github.com/modelcontextprotocol/go-sdk v1.7.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/pkoukk/tiktoken-go v0.1.8
 	golang.org/x/sync v0.22.0
 	golang.org/x/text v0.41.0
