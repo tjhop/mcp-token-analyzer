@@ -102,6 +102,7 @@ Token Analysis Summary
     - Redirects are only followed within the same origin (plus `http` to `https` on the same host's default ports), so point `--mcp.url` or the config `url` at the final endpoint
   - `streamable-http`: Alias for `http`, used by some MCP clients (Continue, Roo Code, Anthropic MCP Registry)
   - Protocol version is negotiated automatically: `2026-07-28` via `server/discover`, falling back to the legacy `initialize` handshake (`2025-11-25`) when a server rejects it
+  - `stdio` servers that exit on the `server/discover` probe, or don't answer it within 10 seconds, are restarted with the legacy handshake
 - Configuration File Support
   - Load server configurations from `mcp.json` files
   - Compatible with Claude Desktop, Cursor, VS Code, and Continue formats

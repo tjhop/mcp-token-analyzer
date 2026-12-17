@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tjhop/mcp-token-analyzer/internal/version"
@@ -22,6 +23,15 @@ import (
 const (
 	defaultHTTPTimeout = 30 * time.Second
 )
+
+// legacyProtocolVersion is the newest protocol revision that uses the
+// initialize handshake, pinned when retrying a stdio server that cannot
+// handle the server/discover probe.
+const legacyProtocolVersion = "2025-11-25"
+
+// stdioProbeTimeout bounds the first stdio connection attempt, which opens
+// with the server/discover probe. It is a variable so tests can shorten it.
+var stdioProbeTimeout = 10 * time.Second
 
 // ClientOptions holds optional configuration for creating MCP clients.
 type ClientOptions struct {
@@ -56,28 +66,27 @@ func newMCPClient(opts *ClientOptions) *mcp.Client {
 
 // NewStdioClient creates an MCP client that connects via stdio by executing the given command.
 // The command and args are provided separately. Pass nil for opts if no options are needed.
+//
+// Servers that cannot handle the server/discover probe are restarted with
+// the legacy handshake; see connectStdio.
 func NewStdioClient(ctx context.Context, command string, args []string, opts *ClientOptions) (*Client, error) {
 	if command == "" {
 		return nil, errors.New("MCP command for stdio transport cannot be empty")
 	}
 
-	cmd := exec.Command(command, args...)
-
-	// Set environment variables if provided
-	if opts != nil && len(opts.Env) > 0 {
-		// Start with current environment and add/override with opts.Env
-		cmd.Env = os.Environ()
-		for k, v := range opts.Env {
-			cmd.Env = append(cmd.Env, k+"="+v)
+	newCmd := func() *exec.Cmd {
+		cmd := exec.Command(command, args...)
+		if opts != nil && len(opts.Env) > 0 {
+			// Start with current environment and add/override with opts.Env
+			cmd.Env = os.Environ()
+			for k, v := range opts.Env {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
 		}
+		return cmd
 	}
 
-	transport := &mcp.CommandTransport{
-		Command: cmd,
-	}
-
-	mcpClient := newMCPClient(opts)
-	session, err := mcpClient.Connect(ctx, transport, nil)
+	session, err := connectStdio(ctx, newMCPClient(opts), newCmd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect MCP client and establish session: %w", err)
 	}
@@ -88,6 +97,63 @@ func NewStdioClient(ctx context.Context, command string, args []string, opts *Cl
 	}
 
 	return client, nil
+}
+
+// connectStdio connects to a stdio server started by newCmd.
+//
+// The SDK opens with a server/discover probe and falls back to the legacy
+// initialize handshake when the probe fails. Some legacy stdio servers exit
+// on that unknown method, leaving the fallback a closed pipe, or never answer
+// it, so the fallback never runs. So the first attempt is bounded, and if it
+// fails after the process started, the command is run again with the legacy
+// handshake pinned. A server that was too slow for the probe and then rejects
+// that handshake may support only the new protocol, so it gets one last
+// attempt without the bound.
+//
+// Each retry starts a fresh process. The SDK stops the previous process
+// before Connect returns its error, but not processes it spawned.
+func connectStdio(ctx context.Context, client *mcp.Client, newCmd func() *exec.Cmd) (*mcp.ClientSession, error) {
+	first := newCmd()
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout(ctx))
+	session, probeErr := client.Connect(probeCtx, &mcp.CommandTransport{Command: first}, nil)
+	cancel()
+	// A nil Process means the command never started, so a retry cannot help.
+	if probeErr == nil || first.Process == nil || ctx.Err() != nil {
+		return session, probeErr
+	}
+
+	session, legacyErr := client.Connect(ctx, &mcp.CommandTransport{Command: newCmd()},
+		&mcp.ClientSessionOptions{ProtocolVersion: legacyProtocolVersion})
+	if legacyErr == nil {
+		return session, nil
+	}
+	err := fmt.Errorf("discover probe: %w; retry with legacy initialize handshake: %w", probeErr, legacyErr)
+
+	// The spec leaves the error code for rejecting initialize to the server,
+	// so any JSON-RPC error counts. A server that died returns none.
+	var rejection *jsonrpc.Error
+	tooSlow := errors.Is(probeErr, context.DeadlineExceeded)
+	if !tooSlow || !errors.As(legacyErr, &rejection) || ctx.Err() != nil {
+		return nil, err
+	}
+	session, lastErr := client.Connect(ctx, &mcp.CommandTransport{Command: newCmd()}, nil)
+	if lastErr != nil {
+		return nil, fmt.Errorf("%w; retry without probe bound: %w", err, lastErr)
+	}
+	return session, nil
+}
+
+// probeTimeout returns the bound for the first stdio connection attempt. It
+// is capped at half of any caller deadline, leaving the rest for stopping the
+// first process and retrying.
+func probeTimeout(ctx context.Context) time.Duration {
+	timeout := stdioProbeTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		if half := time.Until(deadline) / 2; half < timeout {
+			timeout = half
+		}
+	}
+	return timeout
 }
 
 // headerRoundTripper wraps an http.RoundTripper to add custom headers to all requests.

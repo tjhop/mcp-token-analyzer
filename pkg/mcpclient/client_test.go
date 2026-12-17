@@ -145,6 +145,10 @@ func TestNewStdioClient_InvalidCommand(t *testing.T) {
 	if !strings.Contains(err.Error(), "failed to connect") {
 		t.Errorf("expected error containing 'failed to connect', got: %v", err)
 	}
+	// A command that never started gives the retry nothing to fix.
+	if strings.Contains(err.Error(), "retry") {
+		t.Errorf("expected no retry for a command that never started, got: %v", err)
+	}
 }
 
 func TestNewHTTPClient_InvalidEndpoint(t *testing.T) {
