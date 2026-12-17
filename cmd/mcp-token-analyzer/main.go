@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -28,6 +29,11 @@ const (
 )
 
 var (
+	// serverAnalysisTimeout bounds connecting to and listing one server, so
+	// a server that never answers cannot stall the whole run. It is a
+	// variable so tests can shorten it.
+	serverAnalysisTimeout = 2 * time.Minute
+
 	supportedMCPTransports = []string{string(config.TransportStdio), string(config.TransportHTTP), string(config.TransportStreamableHTTP)}
 
 	// Flags for ad-hoc connections to individual MCP servers.
@@ -217,6 +223,9 @@ func runAnalysis(ctx context.Context, cfg *config.Config, configDir string, coun
 // precedence over the server-reported name from the init response. When
 // running ad-hoc (empty map key), the server-reported name is used as fallback.
 func analyzeServer(ctx context.Context, name string, srv *config.ServerConfig, configDir string, counter *analyzer.TokenCounter) *ServerResult {
+	ctx, cancel := context.WithTimeout(ctx, serverAnalysisTimeout)
+	defer cancel()
+
 	client, err := mcpclient.NewClientFromConfig(ctx, srv, configDir)
 	if err != nil {
 		return &ServerResult{Name: resolveServerName(name, nil), Error: err}

@@ -106,7 +106,7 @@ Token Analysis Summary
 - Configuration File Support
   - Load server configurations from `mcp.json` files
   - Compatible with Claude Desktop, Cursor, VS Code, and Continue formats
-  - Analyze multiple MCP servers in parallel
+  - Analyze multiple MCP servers in parallel; each gets 2 minutes to connect and list its components, so one unresponsive server can't stall the run
   - Filter to a single server with `--server`
 - Comprehensive MCP Analysis
   - Server Instructions: Token count for server-level instruction text

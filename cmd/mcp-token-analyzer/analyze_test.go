@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -199,5 +200,54 @@ func TestAnalyzeServer_StatelessHTTP(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAnalyzeServer_Timeout(t *testing.T) {
+	orig := serverAnalysisTimeout
+	serverAnalysisTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { serverAnalysisTimeout = orig })
+
+	// Never answers a request, but accepts notifications as a real server
+	// would; otherwise the SDK's best-effort notifications/cancelled waits
+	// out its own timeout before the failed session closes. release frees
+	// any handler whose client disconnect net/http has not noticed.
+	release := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&msg); err == nil && msg.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		ts.Close()
+	})
+
+	counter, err := analyzer.NewTokenCounter("gpt-4")
+	if err != nil {
+		t.Fatalf("NewTokenCounter: %v", err)
+	}
+
+	start := time.Now()
+	srv := &config.ServerConfig{Type: config.TransportHTTP, URL: ts.URL}
+	result := analyzeServer(t.Context(), "silent", srv, "", counter)
+	elapsed := time.Since(start)
+	t.Logf("analyzeServer returned after %v: %v", elapsed, result.Error)
+
+	if result.Error == nil {
+		t.Fatal("expected an error from a server that never answers")
+	}
+	// Far under the HTTP client's own timeout, so only the per-server bound
+	// can explain a return this early.
+	if elapsed > 10*time.Second {
+		t.Errorf("analyzeServer returned after %v, want it bounded by serverAnalysisTimeout", elapsed)
 	}
 }
