@@ -33,6 +33,17 @@ const legacyProtocolVersion = "2025-11-25"
 // with the server/discover probe. It is a variable so tests can shorten it.
 var stdioProbeTimeout = 10 * time.Second
 
+// stderrTailSize bounds how much of a stdio server's stderr is kept for each
+// connection attempt.
+const stderrTailSize = 2 << 10
+
+// stdioWaitDelay bounds how long closing a stdio session waits, once the
+// server has exited, for its stderr to reach EOF; processes the server
+// started can hold it open indefinitely. It must stay well below the SDK's
+// CommandTransport.TerminateDuration, or Close stops waiting first and
+// returns an error. It is a variable so tests can shorten it.
+var stdioWaitDelay = time.Second
+
 // ClientOptions holds optional configuration for creating MCP clients.
 type ClientOptions struct {
 	Name    string            // Server identifier for multi-server output
@@ -74,6 +85,9 @@ func NewStdioClient(ctx context.Context, command string, args []string, opts *Cl
 		return nil, errors.New("MCP command for stdio transport cannot be empty")
 	}
 
+	// A server that fails at startup often explains why only on stderr.
+	// Each attempt keeps its own tail, so a failure reports the last one's.
+	var stderr *tailWriter
 	newCmd := func() *exec.Cmd {
 		cmd := exec.Command(command, args...)
 		if opts != nil && len(opts.Env) > 0 {
@@ -83,11 +97,17 @@ func NewStdioClient(ctx context.Context, command string, args []string, opts *Cl
 				cmd.Env = append(cmd.Env, k+"="+v)
 			}
 		}
+		stderr = newTailWriter(stderrTailSize)
+		cmd.Stderr = stderr
+		cmd.WaitDelay = stdioWaitDelay
 		return cmd
 	}
 
 	session, err := connectStdio(ctx, newMCPClient(opts), newCmd)
 	if err != nil {
+		if tail := stderr.String(); tail != "" {
+			err = fmt.Errorf("%w\nserver stderr (last attempt):\n%s", err, tail)
+		}
 		return nil, fmt.Errorf("failed to connect MCP client and establish session: %w", err)
 	}
 
@@ -244,5 +264,11 @@ func NewClientFromConfig(ctx context.Context, srv *config.ServerConfig, configDi
 
 // Close terminates the MCP client session.
 func (c *Client) Close() error {
-	return c.ClientSession.Close()
+	err := c.ClientSession.Close()
+	// The stdio server exited cleanly, and only a process it started still
+	// held the stderr pipe that NewStdioClient opened.
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	return err
 }

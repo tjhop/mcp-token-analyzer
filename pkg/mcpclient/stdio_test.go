@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +19,12 @@ import (
 // The test binary doubles as a fake stdio MCP server: when fakeServerModeEnv
 // is set, TestMain runs the server instead of the tests. Each start appends a
 // line to the file named by fakeServerSpawnLogEnv so tests can count spawns.
+// With fakeServerHoldStderrEnv set, the server first starts a process that
+// inherits its stderr and outlives it, as wrappers like npx or sh -c can.
 const (
-	fakeServerModeEnv     = "MCPCLIENT_FAKE_STDIO_SERVER"
-	fakeServerSpawnLogEnv = "MCPCLIENT_FAKE_STDIO_SPAWN_LOG"
+	fakeServerModeEnv       = "MCPCLIENT_FAKE_STDIO_SERVER"
+	fakeServerSpawnLogEnv   = "MCPCLIENT_FAKE_STDIO_SPAWN_LOG"
+	fakeServerHoldStderrEnv = "MCPCLIENT_FAKE_STDIO_HOLD_STDERR"
 
 	// Fake server modes. The first three describe how it reacts to the
 	// server/discover probe.
@@ -31,18 +35,36 @@ const (
 	modeRejectAny      = "reject-any"       // answers every request with "method not found"
 	modeSlowModernOnly = "slow-modern-only" // starts slower than the probe, rejects initialize as an unknown method
 	modeSlowExitOnAny  = "slow-exit-on-any" // starts slower than the probe, then acts like modeExitOnAny
+	modeCrash          = "crash"            // exits before the probe, after writing fakeCrashMessage to stderr
+
+	// modeHoldStderr is the process a server started with
+	// fakeServerHoldStderrEnv. It keeps stderr open for fakeStderrHoldTime,
+	// longer than sdkTerminateDuration, so a Close that waits for it shows.
+	modeHoldStderr     = "hold-stderr"
+	fakeStderrHoldTime = 10 * time.Second
+
+	fakeCrashMessage = "fake-stdio: FAKE_API_KEY is not set"
 
 	// fakeSlowStart is how long the slow modes wait before serving. Tests
 	// using them set a probe timeout well below it.
 	fakeSlowStart = time.Second
 )
 
+// sdkTerminateDuration mirrors mcp.CommandTransport's default
+// TerminateDuration: how long the SDK's Close waits for the server to exit
+// before signalling it.
+const sdkTerminateDuration = 5 * time.Second
+
 func TestMain(m *testing.M) {
-	if mode := os.Getenv(fakeServerModeEnv); mode != "" {
+	switch mode := os.Getenv(fakeServerModeEnv); mode {
+	case "":
+		os.Exit(m.Run())
+	case modeHoldStderr:
+		time.Sleep(fakeStderrHoldTime)
+	default:
 		runFakeStdioServer(mode)
-		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(0)
 }
 
 // runFakeStdioServer serves a real SDK server over stdio, with a filter in
@@ -51,6 +73,22 @@ func runFakeStdioServer(mode string) {
 	if f, err := os.OpenFile(os.Getenv(fakeServerSpawnLogEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		fmt.Fprintln(f, mode)
 		f.Close()
+	}
+
+	if os.Getenv(fakeServerHoldStderrEnv) != "" {
+		holder := exec.Command(os.Args[0], "-test.run=^$")
+		holder.Env = append(os.Environ(), fakeServerModeEnv+"="+modeHoldStderr)
+		holder.Stderr = os.Stderr
+		if err := holder.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, "starting stderr holder:", err)
+			os.Exit(1)
+		}
+	}
+
+	if mode == modeCrash {
+		fmt.Fprintln(os.Stderr, "fake-stdio: loading config")
+		fmt.Fprintln(os.Stderr, fakeCrashMessage)
+		os.Exit(1)
 	}
 
 	if mode == modeSlowModernOnly || mode == modeSlowExitOnAny {
@@ -182,6 +220,68 @@ func TestNewStdioClient_NoRetryAfterCancel(t *testing.T) {
 	}
 }
 
+func TestNewStdioClient_StartupStderr(t *testing.T) {
+	for _, hold := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stderr_held_open=%t", hold), func(t *testing.T) {
+			setWaitDelay(t, 100*time.Millisecond)
+			spawnLog, opts := fakeServerOptions(t, modeCrash)
+			if hold {
+				opts.Env[fakeServerHoldStderrEnv] = "1"
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+
+			start := time.Now()
+			_, err := NewStdioClient(ctx, os.Args[0], []string{"-test.run=^$"}, opts)
+			elapsed := time.Since(start)
+			if err == nil {
+				t.Fatal("expected error from a server that exits at startup")
+			}
+
+			if !strings.HasSuffix(err.Error(), "\nserver stderr (last attempt):\nfake-stdio: loading config\n"+fakeCrashMessage) {
+				t.Errorf("error does not end with the server's stderr: %v", err)
+			}
+			// Both attempts crashed, but only the last one's output is shown.
+			if got := strings.Count(err.Error(), fakeCrashMessage); got != 1 {
+				t.Errorf("stderr appears %d times in the error, want 1: %v", got, err)
+			}
+			if got := countSpawns(t, spawnLog); got != 2 {
+				t.Errorf("server spawned %d times, want 2", got)
+			}
+			// Without a bound on draining stderr, each attempt's cleanup
+			// waits out the SDK's terminate duration.
+			if elapsed > sdkTerminateDuration/2 {
+				t.Errorf("NewStdioClient took %v", elapsed)
+			}
+		})
+	}
+}
+
+func TestClientClose_StderrHeldOpen(t *testing.T) {
+	setWaitDelay(t, 100*time.Millisecond)
+	_, opts := fakeServerOptions(t, modeModern)
+	opts.Env[fakeServerHoldStderrEnv] = "1"
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	client, err := NewStdioClient(ctx, os.Args[0], []string{"-test.run=^$"}, opts)
+	if err != nil {
+		t.Fatalf("NewStdioClient: %v", err)
+	}
+
+	start := time.Now()
+	err = client.Close()
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Errorf("Close: %v", err)
+	}
+	if elapsed > sdkTerminateDuration/2 {
+		t.Errorf("Close took %v", elapsed)
+	}
+}
+
 func TestProbeTimeout(t *testing.T) {
 	setProbeTimeout(t, 10*time.Second)
 
@@ -207,6 +307,13 @@ func setProbeTimeout(t *testing.T, d time.Duration) {
 	orig := stdioProbeTimeout
 	stdioProbeTimeout = d
 	t.Cleanup(func() { stdioProbeTimeout = orig })
+}
+
+func setWaitDelay(t *testing.T, d time.Duration) {
+	t.Helper()
+	orig := stdioWaitDelay
+	stdioWaitDelay = d
+	t.Cleanup(func() { stdioWaitDelay = orig })
 }
 
 func fakeServerOptions(t *testing.T, mode string) (spawnLog string, opts *ClientOptions) {
