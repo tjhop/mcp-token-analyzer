@@ -486,6 +486,29 @@ func TestMergeServerEnv_PathTraversal(t *testing.T) {
 		}
 	})
 
+	t.Run("config_in_working_dir", func(t *testing.T) {
+		// "--config mcp.json" gives a config directory of ".".
+		t.Chdir(t.TempDir())
+		if err := os.WriteFile(".env", []byte("KEY=value"), 0o600); err != nil {
+			t.Fatalf("failed to write env file: %v", err)
+		}
+
+		env, err := MergeServerEnv(&ServerConfig{EnvFile: ".env"}, ".")
+		if err != nil {
+			t.Fatalf("expected success for envFile next to the config, got: %v", err)
+		}
+		if env["KEY"] != "value" {
+			t.Errorf("expected KEY=value, got %q", env["KEY"])
+		}
+	})
+
+	t.Run("relative_config_dir_does_not_widen_confinement", func(t *testing.T) {
+		_, err := MergeServerEnv(&ServerConfig{EnvFile: "../.env"}, "..")
+		if err == nil || !strings.Contains(err.Error(), "outside the config directory") {
+			t.Errorf("expected 'outside the config directory' in error, got: %v", err)
+		}
+	})
+
 	t.Run("absolute_path_bypasses_confinement", func(t *testing.T) {
 		// An absolute envFile path is treated as explicit and should
 		// bypass the config directory confinement check entirely.
