@@ -99,12 +99,11 @@ Token Analysis Summary
 - Transport Support
   - `stdio`: Execute a local binary
   - `http`: Connect to a streamable HTTP endpoint, stateful or stateless
-    - Redirects are only followed within the same origin (plus `http` to `https` on the same host's default ports), so point `--mcp.url` or the config `url` at the final endpoint
+    - Redirects to another origin are not followed, except from `http` to `https` on the same host's default ports, so point `--mcp.url` or the config `url` at the final endpoint
     - Configured `headers` never replace one the MCP transport sets, such as `Content-Type`
   - `streamable-http`: Alias for `http`, used by some MCP clients (Continue, Roo Code, Anthropic MCP Registry)
-  - Protocol version is negotiated automatically: `2026-07-28` via `server/discover`, falling back to the legacy `initialize` handshake (`2025-11-25`) when a server rejects it
-  - `stdio` servers that exit on the `server/discover` probe, or don't answer it within 10 seconds, are restarted with the legacy handshake
-  - A `stdio` server's stderr is not shown, except that when it fails to connect, the error ends with the last lines it wrote there on its last attempt
+  - Protocol version is negotiated automatically: `2026-07-28`, falling back to `2025-11-25`. A `stdio` server that can't handle the negotiation is restarted with the older version.
+  - When a `stdio` server fails to connect, the error includes the last lines it wrote to stderr
 - Configuration File Support
   - Load server configurations from `mcp.json` files
   - Compatible with Claude Desktop, Cursor, VS Code, and Continue formats
@@ -124,10 +123,8 @@ Token Analysis Summary
   - Summary table showing token usage per server
   - Detail tables showing per-component token breakdowns (always shown for single-server, opt-in via `--detail` for multi-server)
   - Context window percentage calculation via `--limit`
-  - A server that fails to connect, or whose tool, prompt or resource list fails part-way, shows as `ERROR` in the summary with the reason, is left out of the totals, and makes the run exit non-zero; detail tables still show what was counted before a list failed
-    - A list whose server returns a pagination cursor it already returned fails right away, rather than paging forever
-    - A list the server doesn't implement ("method not found"), such as resource templates on a server with only plain resources, counts as empty with a warning on stderr instead
-  - `null` entries in a server's tool, prompt or resource lists are skipped with a warning on stderr; they have nothing to count, so the server's totals are still complete
+  - A server that fails to connect, or whose tool, prompt or resource list fails part-way, shows as `ERROR` in the summary with the reason, is left out of the totals, and makes the run exit non-zero. Detail tables still show what was counted before the failure.
+  - Lists a server doesn't implement and `null` list entries are skipped with a warning on stderr
 
 ## Installation and Usage
 
@@ -241,21 +238,13 @@ Both `mcpServers` and `servers` keys can be present in the same file; `mcpServer
 
 | Field | Description |
 |-------|-------------|
-| `type` | Transport type (optional, inferred from `command` or `url` if omitted) |
+| `type` | `stdio`, `http` or `streamable-http` (optional, inferred from `command` or `url` if omitted) |
 | `command` | Command to execute (stdio transport) |
 | `args` | Command arguments (stdio transport) |
 | `url` | Server URL (http transport, must be http:// or https://) |
 | `env` | Environment variables for the process |
-| `envFile` | Path to .env file (relative to config file location) |
+| `envFile` | Path to a .env file: absolute, or relative to the config file and inside its directory |
 | `headers` | HTTP headers for requests (http transport) |
-
-The transport type (`stdio` or `http`) is automatically inferred from the presence of `command` or `url` fields. The `streamable-http` type is accepted and normalized to `http`.
-
-### Multi-Server Output
-
-When analyzing multiple servers, the tool displays a summary table showing token usage across all servers. Use `--detail` to additionally display per-component detail tables (tools, prompts, resources) with entries from all servers sorted by total tokens. Each row includes the server name so components can be traced back to their origin.
-
-When analyzing a single server (either ad-hoc via CLI flags or via `--server`), detail tables are always shown automatically.
 
 ## Supported Tokenizer Models
 
