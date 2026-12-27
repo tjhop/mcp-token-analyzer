@@ -198,9 +198,9 @@ func TestWarnings(t *testing.T) {
 }
 
 func TestLoadEnvFile(t *testing.T) {
-	got, err := LoadEnvFile("testdata/test.env")
+	got, err := loadEnvFile("testdata/test.env")
 	if err != nil {
-		t.Fatalf("LoadEnvFile: %v", err)
+		t.Fatalf("loadEnvFile: %v", err)
 	}
 	want := map[string]string{
 		"API_KEY":      "test-api-key",
@@ -224,7 +224,7 @@ func TestLoadEnvFile_MalformedLines(t *testing.T) {
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := LoadEnvFile(path); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := loadEnvFile(path); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("content %q: err = %v, want one containing %q", content, err, want)
 		}
 	}

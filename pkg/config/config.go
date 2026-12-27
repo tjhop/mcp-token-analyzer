@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,10 +28,7 @@ const (
 
 // ServerConfig holds configuration for a single MCP server.
 type ServerConfig struct {
-	// Name duplicates the map key so that functions receiving a *ServerConfig
-	// (e.g., MergeServerEnv, NewClientFromConfig) can identify the server
-	// without requiring the caller to pass the key separately.
-	Name    string            `json:"-"`              // From map key, populated during parsing
+	Name    string            `json:"-"`              // From map key, set by LoadConfig
 	Type    Transport         `json:"type,omitempty"` // Inferred from fields if empty
 	Command string            `json:"command,omitempty"`
 	Args    []string          `json:"args,omitempty"`
@@ -71,10 +69,6 @@ type TLSConfig struct {
 type Config struct {
 	MCPServers map[string]*ServerConfig `json:"mcpServers,omitempty"` // Claude/Cursor format
 	Servers    map[string]*ServerConfig `json:"servers,omitempty"`    // VS Code format
-
-	// merged caches the result of merging MCPServers and Servers.
-	// Populated on first call to MergedServers.
-	merged map[string]*ServerConfig
 }
 
 // LoadConfig loads and parses an MCP configuration file from the given path.
@@ -84,23 +78,12 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
-	return ParseConfig(data)
-}
-
-// ParseConfig parses MCP configuration from JSON bytes.
-func ParseConfig(data []byte) (*Config, error) {
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config JSON: %w", err)
 	}
 
-	// Populate server names from map keys
-	for name, srv := range cfg.MCPServers {
-		if srv != nil {
-			srv.Name = name
-		}
-	}
-	for name, srv := range cfg.Servers {
+	for name, srv := range cfg.MergedServers() {
 		if srv != nil {
 			srv.Name = name
 		}
@@ -111,28 +94,11 @@ func ParseConfig(data []byte) (*Config, error) {
 
 // MergedServers returns a unified map of all servers from both mcpServers and servers keys.
 // If both keys are present, mcpServers takes precedence for duplicate names.
-//
-// The merged result is computed once and cached. Callers must not modify the
-// returned map or its values.
 func (c *Config) MergedServers() map[string]*ServerConfig {
-	if c.merged != nil {
-		return c.merged
-	}
-
-	result := make(map[string]*ServerConfig)
-
-	// First add VS Code format servers
-	for name, srv := range c.Servers {
-		result[name] = srv
-	}
-
-	// Then overlay Claude/Cursor format (takes precedence)
-	for name, srv := range c.MCPServers {
-		result[name] = srv
-	}
-
-	c.merged = result
-	return result
+	merged := make(map[string]*ServerConfig, len(c.Servers)+len(c.MCPServers))
+	maps.Copy(merged, c.Servers)
+	maps.Copy(merged, c.MCPServers)
+	return merged
 }
 
 // InferDefaults populates default values for server configurations where they
@@ -248,10 +214,10 @@ func (c *Config) Warnings() []string {
 	return warnings
 }
 
-// LoadEnvFile parses a .env file and returns the key-value pairs.
+// loadEnvFile parses a .env file and returns the key-value pairs.
 // Lines starting with # are treated as comments. Empty lines are skipped.
 // Format: KEY=value or KEY="value" (quotes are stripped).
-func LoadEnvFile(path string) (map[string]string, error) {
+func loadEnvFile(path string) (map[string]string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open env file: %w", err)
@@ -271,13 +237,12 @@ func LoadEnvFile(path string) (map[string]string, error) {
 			continue
 		}
 
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
 			return nil, fmt.Errorf("line %d: invalid format (missing '=')", lineNum)
 		}
 
-		key := strings.TrimSpace(parts[0])
-		value := strings.TrimSpace(parts[1])
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
 
 		// Strip surrounding quotes if present
 		if len(value) >= 2 {
@@ -301,39 +266,29 @@ func LoadEnvFile(path string) (map[string]string, error) {
 	return result, nil
 }
 
-// MergeServerEnv builds the final environment variable map for a server by
-// merging envFile contents with the inline env map. Values from envFile are
-// loaded first, then env map values override. The configDir is used to resolve
-// relative envFile paths.
+// MergeServerEnv returns the environment variables configured for a server: the
+// envFile contents overlaid with the inline env map. A relative envFile path is
+// resolved against configDir and must stay inside it; an absolute path is used
+// as is.
 func MergeServerEnv(srv *ServerConfig, configDir string) (map[string]string, error) {
-	result := make(map[string]string)
+	env := make(map[string]string)
 
-	// First, load envFile if specified
 	if srv.EnvFile != "" {
 		envPath := srv.EnvFile
 		if !filepath.IsAbs(envPath) {
-			// Guard against path traversal: a relative path must stay
-			// within the config directory.
 			if !filepath.IsLocal(envPath) {
 				return nil, fmt.Errorf("envFile %q is outside the config directory %q", srv.EnvFile, configDir)
 			}
 			envPath = filepath.Join(configDir, envPath)
 		}
 
-		envVars, err := LoadEnvFile(envPath)
+		fileVars, err := loadEnvFile(envPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load envFile %q: %w", srv.EnvFile, err)
 		}
-
-		for k, v := range envVars {
-			result[k] = v
-		}
+		env = fileVars
 	}
 
-	// Then overlay the env map (takes precedence)
-	for k, v := range srv.Env {
-		result[k] = v
-	}
-
-	return result, nil
+	maps.Copy(env, srv.Env)
+	return env, nil
 }
