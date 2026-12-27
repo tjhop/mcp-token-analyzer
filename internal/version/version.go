@@ -22,9 +22,3 @@ func Print(programName string) string {
 		runtime.Version(),
 	)
 }
-
-// Info prints build info in a more condensed, single line format.
-// Modeled after github.com/prometheus/common/version.Info().
-func Info() string {
-	return fmt.Sprintf("(version=%s, build_date=%s, commit=%s)", Version, BuildDate, Commit)
-}
