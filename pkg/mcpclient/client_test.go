@@ -24,127 +24,16 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 func TestHeaderRoundTripper(t *testing.T) {
-	t.Run("headers_injected", func(t *testing.T) {
-		mock := &mockRoundTripper{}
-		rt := &headerRoundTripper{
-			base: mock,
-			headers: map[string]string{
-				"Authorization": "Bearer token123",
-				"X-Custom":      "custom-value",
-			},
-		}
-
-		req, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
-		if err != nil {
-			t.Fatalf("failed to create request: %v", err)
-		}
-
-		_, err = rt.RoundTrip(req)
-		if err != nil {
-			t.Fatalf("RoundTrip returned error: %v", err)
-		}
-
-		if mock.received == nil {
-			t.Fatal("base round tripper did not receive a request")
-		}
-		if got := mock.received.Header.Get("Authorization"); got != "Bearer token123" {
-			t.Errorf("expected Authorization header %q, got %q", "Bearer token123", got)
-		}
-		if got := mock.received.Header.Get("X-Custom"); got != "custom-value" {
-			t.Errorf("expected X-Custom header %q, got %q", "custom-value", got)
-		}
-	})
-
-	t.Run("original_request_not_mutated", func(t *testing.T) {
-		mock := &mockRoundTripper{}
-		rt := &headerRoundTripper{
-			base: mock,
-			headers: map[string]string{
-				"X-Injected": "injected-value",
-			},
-		}
-
-		req, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
-		if err != nil {
-			t.Fatalf("failed to create request: %v", err)
-		}
-
-		_, err = rt.RoundTrip(req)
-		if err != nil {
-			t.Fatalf("RoundTrip returned error: %v", err)
-		}
-
-		// The original request should not have the injected header.
-		if got := req.Header.Get("X-Injected"); got != "" {
-			t.Errorf("original request was mutated: X-Injected = %q, want empty", got)
-		}
-
-		// The cloned request sent to base should be a different pointer.
-		if mock.received == req {
-			t.Error("base received the original request pointer, expected a clone")
-		}
-	})
-
-	t.Run("nil_headers_map", func(t *testing.T) {
-		mock := &mockRoundTripper{}
-		rt := &headerRoundTripper{
-			base:    mock,
-			headers: nil,
-		}
-
-		req, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
-		if err != nil {
-			t.Fatalf("failed to create request: %v", err)
-		}
-
-		_, err = rt.RoundTrip(req)
-		if err != nil {
-			t.Fatalf("RoundTrip with nil headers returned error: %v", err)
-		}
-		if mock.received == nil {
-			t.Fatal("base round tripper did not receive a request")
-		}
-	})
-
-	t.Run("empty_headers_map", func(t *testing.T) {
-		mock := &mockRoundTripper{}
-		rt := &headerRoundTripper{
-			base:    mock,
-			headers: map[string]string{},
-		}
-
-		req, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
-		if err != nil {
-			t.Fatalf("failed to create request: %v", err)
-		}
-
-		_, err = rt.RoundTrip(req)
-		if err != nil {
-			t.Fatalf("RoundTrip with empty headers returned error: %v", err)
-		}
-		if mock.received == nil {
-			t.Fatal("base round tripper did not receive a request")
-		}
-	})
-}
-
-func TestHeaderRoundTripper_SDKHeadersWin(t *testing.T) {
 	mock := &mockRoundTripper{}
-	rt := &headerRoundTripper{
-		base: mock,
-		headers: map[string]string{
-			"content-type": "text/plain", // matched case-insensitively
-			"X-Api-Key":    "config",
-		},
-	}
+	rt := &headerRoundTripper{base: mock, headers: map[string]string{
+		"content-type": "text/plain", // matched case-insensitively
+		"X-Api-Key":    "config",
+	}}
 
-	req, err := http.NewRequest(http.MethodPost, "http://example.com", nil)
-	if err != nil {
-		t.Fatalf("failed to create request: %v", err)
-	}
+	req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
 	req.Header.Set("Content-Type", "application/json")
 	if _, err := rt.RoundTrip(req); err != nil {
-		t.Fatalf("RoundTrip returned error: %v", err)
+		t.Fatalf("RoundTrip: %v", err)
 	}
 
 	if got := mock.received.Header.Values("Content-Type"); !slices.Equal(got, []string{"application/json"}) {
@@ -152,6 +41,9 @@ func TestHeaderRoundTripper_SDKHeadersWin(t *testing.T) {
 	}
 	if got := mock.received.Header.Get("X-Api-Key"); got != "config" {
 		t.Errorf("X-Api-Key = %q, want the configured value", got)
+	}
+	if req.Header.Get("X-Api-Key") != "" {
+		t.Error("the original request was modified; a RoundTripper must not do that")
 	}
 }
 

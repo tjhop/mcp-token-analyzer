@@ -91,7 +91,7 @@ func newStdioSession(ctx context.Context, srv *config.ServerConfig, env map[stri
 		for k, v := range env {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
-		stderr = newTailWriter(stderrTailSize)
+		stderr = &tailWriter{size: stderrTailSize}
 		cmd.Stderr = stderr
 		cmd.WaitDelay = stdioWaitDelay
 		return cmd
