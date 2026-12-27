@@ -3,7 +3,9 @@ package mcpclient
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/tjhop/mcp-token-analyzer/pkg/config"
@@ -122,6 +124,31 @@ func TestHeaderRoundTripper(t *testing.T) {
 			t.Fatal("base round tripper did not receive a request")
 		}
 	})
+}
+
+// TestNewHTTPClient_CrossOriginRedirect checks that the SDK's redirect policy
+// stays in force, which it doesn't if the http.Client it is given sets its own
+// CheckRedirect. headerRoundTripper adds the configured headers on every hop,
+// so following a redirect to another origin would leak them.
+func TestNewHTTPClient_CrossOriginRedirect(t *testing.T) {
+	var followed atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		followed.Store(true)
+	}))
+	defer other.Close()
+	endpoint := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer endpoint.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), defaultHTTPTimeout)
+	defer cancel()
+
+	opts := &ClientOptions{Headers: map[string]string{"Authorization": "Bearer token123"}}
+	if _, err := NewHTTPClient(ctx, endpoint.URL, opts); err == nil {
+		t.Error("expected an error for a redirect to another origin")
+	}
+	if followed.Load() {
+		t.Error("the redirect was followed to another origin")
+	}
 }
 
 func TestNewStdioClient_EmptyCommand(t *testing.T) {
