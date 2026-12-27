@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -86,6 +87,13 @@ func TestListAll(t *testing.T) {
 			},
 			wantNames: []string{"a"},
 			wantErr:   errBackend,
+		},
+		{
+			// Over HTTP, the SDK joins the server's error with one of its own.
+			name: "method_not_found_joined_with_another_code",
+			pages: map[string]page{
+				"": {err: errors.Join(&jsonrpc.Error{Code: jsonrpc.CodeInternalError}, errMethodNotFound)},
+			},
 		},
 		{
 			// Only on the first page does it mean the list is unimplemented.
