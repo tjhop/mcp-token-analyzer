@@ -25,7 +25,6 @@ import (
 )
 
 const (
-	tableLabelTotal          = "TOTAL"
 	maxConcurrentConnections = 10
 	unknownServerName        = "<unknown>"
 )

@@ -11,8 +11,6 @@ import (
 	"github.com/aquasecurity/table"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
-
-	"github.com/tjhop/mcp-token-analyzer/pkg/analyzer"
 )
 
 // printer is used for locale-aware number formatting with thousands separators.
@@ -30,156 +28,96 @@ func renderContextUsage(grandTotal int) {
 	}
 }
 
+// summaryRow returns a summary table row of token counts.
+func summaryRow(name string, counts ...int) []string {
+	row := []string{name}
+	for _, n := range counts {
+		row = append(row, printer.Sprintf("%d", n))
+	}
+	return row
+}
+
 // renderSummary renders the summary table for all server results.
 func renderSummary(results []*ServerResult) {
 	fmt.Println("\nToken Analysis Summary")
 	summaryTable := table.New(os.Stdout)
 	summaryTable.SetHeaders("MCP Server", "Instructions", "Tools", "Prompts", "Resources", "Total Tokens")
 
-	var totalInstructionTokens, totalTools, totalPrompts, totalResources, grandTotal int
-
+	var total ServerResult
 	for _, r := range results {
 		if r.Error != nil {
-			summaryTable.AddRow(
-				r.Name,
-				"ERROR",
-				"",
-				"",
-				"",
-				r.Error.Error(),
-			)
+			summaryTable.AddRow(r.Name, "ERROR", "", "", "", r.Error.Error())
 			continue
 		}
 
-		total := r.TotalTokens()
-		summaryTable.AddRow(
-			r.Name,
-			printer.Sprintf("%d", r.InstructionTokens),
-			printer.Sprintf("%d", r.ToolTokens),
-			printer.Sprintf("%d", r.PromptTokens),
-			printer.Sprintf("%d", r.ResourceTokens),
-			printer.Sprintf("%d", total),
-		)
-
-		totalInstructionTokens += r.InstructionTokens
-		totalTools += r.ToolTokens
-		totalPrompts += r.PromptTokens
-		totalResources += r.ResourceTokens
-		grandTotal += total
+		summaryTable.AddRow(summaryRow(r.Name, r.InstructionTokens, r.ToolTokens, r.PromptTokens, r.ResourceTokens, r.TotalTokens())...)
+		total.InstructionTokens += r.InstructionTokens
+		total.ToolTokens += r.ToolTokens
+		total.PromptTokens += r.PromptTokens
+		total.ResourceTokens += r.ResourceTokens
 	}
 
-	summaryTable.AddFooters(
-		tableLabelTotal,
-		printer.Sprintf("%d", totalInstructionTokens),
-		printer.Sprintf("%d", totalTools),
-		printer.Sprintf("%d", totalPrompts),
-		printer.Sprintf("%d", totalResources),
-		printer.Sprintf("%d", grandTotal),
-	)
+	summaryTable.AddFooters(summaryRow("TOTAL", total.InstructionTokens, total.ToolTokens, total.PromptTokens, total.ResourceTokens, total.TotalTokens())...)
 	summaryTable.Render()
 
-	renderContextUsage(grandTotal)
+	renderContextUsage(total.TotalTokens())
 }
 
-// detailItem holds a stats value associated with a server for detail tables.
-type detailItem[T any] struct {
-	Server string
-	Stats  T
+// detailRow is one component's row in a detail table.
+type detailRow struct {
+	total int
+	cells []string
 }
 
-// renderDetailTable collects items from all server results, sorts by total tokens,
-// and renders a per-component detail table. A server whose listing failed
-// part-way contributes the items counted before the failure, so the detail
-// shows what its ERROR row in the summary leaves out.
-func renderDetailTable[T any](
-	results []*ServerResult,
-	title string,
-	headers []string,
-	extract func(r *ServerResult) []T,
-	itemName func(T) string,
-	totalTokens func(T) int,
-	rowValues func(T) []string,
-) {
-	var items []detailItem[T]
-	for _, r := range results {
-		for _, item := range extract(r) {
-			items = append(items, detailItem[T]{
-				Server: r.Name,
-				Stats:  item,
-			})
-		}
+func newDetailRow(server, name string, total int, counts ...int) detailRow {
+	cells := []string{server, name}
+	for _, n := range append(counts, total) {
+		cells = append(cells, strconv.Itoa(n))
 	}
+	return detailRow{total: total, cells: cells}
+}
 
-	if len(items) == 0 {
+// renderDetailTable renders rows sorted by total tokens, or nothing if there
+// are none.
+func renderDetailTable(title string, headers []string, rows []detailRow) {
+	if len(rows) == 0 {
 		return
 	}
-
-	sort.Slice(items, func(i, j int) bool {
-		return totalTokens(items[i].Stats) > totalTokens(items[j].Stats)
-	})
+	sort.Slice(rows, func(i, j int) bool { return rows[i].total > rows[j].total })
 
 	fmt.Println("\n" + title)
 	t := table.New(os.Stdout)
 	t.SetHeaders(headers...)
-	for _, item := range items {
-		row := append([]string{item.Server, itemName(item.Stats)}, rowValues(item.Stats)...)
-		t.AddRow(row...)
+	for _, row := range rows {
+		t.AddRow(row.cells...)
 	}
 	t.Render()
 }
 
-// renderDetailTables renders per-component detail tables across all servers.
+// renderDetailTables renders per-component detail tables across all servers. A
+// server whose listing failed part-way contributes the items counted before the
+// failure, which its ERROR row in the summary leaves out.
 func renderDetailTables(results []*ServerResult) {
-	renderDetailTable(
-		results,
-		"Tool Analysis (sorted by total tokens)",
-		[]string{"Server", "Tool", "Name", "Desc", "Schema", "Output", "Annot.", "Total"},
-		func(r *ServerResult) []analyzer.ToolTokens { return r.ToolStats },
-		func(t analyzer.ToolTokens) string { return t.Name },
-		func(t analyzer.ToolTokens) int { return t.TotalTokens },
-		func(t analyzer.ToolTokens) []string {
-			return []string{
-				strconv.Itoa(t.NameTokens),
-				strconv.Itoa(t.DescTokens),
-				strconv.Itoa(t.SchemaTokens),
-				strconv.Itoa(t.OutputSchemaTokens),
-				strconv.Itoa(t.AnnotationsTokens),
-				strconv.Itoa(t.TotalTokens),
-			}
-		},
-	)
+	var tools, prompts, resources []detailRow
+	for _, r := range results {
+		for _, t := range r.ToolStats {
+			tools = append(tools, newDetailRow(r.Name, t.Name, t.TotalTokens,
+				t.NameTokens, t.DescTokens, t.SchemaTokens, t.OutputSchemaTokens, t.AnnotationsTokens))
+		}
+		for _, p := range r.PromptStats {
+			prompts = append(prompts, newDetailRow(r.Name, p.Name, p.TotalTokens,
+				p.NameTokens, p.DescTokens, p.ArgsTokens))
+		}
+		for _, res := range r.ResourceStats {
+			resources = append(resources, newDetailRow(r.Name, res.Name, res.TotalTokens,
+				res.NameTokens, res.URITokens, res.DescTokens))
+		}
+	}
 
-	renderDetailTable(
-		results,
-		"Prompt Analysis (sorted by total tokens)",
-		[]string{"Server", "Prompt", "Name", "Desc", "Args", "Total"},
-		func(r *ServerResult) []analyzer.PromptTokens { return r.PromptStats },
-		func(p analyzer.PromptTokens) string { return p.Name },
-		func(p analyzer.PromptTokens) int { return p.TotalTokens },
-		func(p analyzer.PromptTokens) []string {
-			return []string{
-				strconv.Itoa(p.NameTokens),
-				strconv.Itoa(p.DescTokens),
-				strconv.Itoa(p.ArgsTokens),
-				strconv.Itoa(p.TotalTokens),
-			}
-		},
-	)
-
-	renderDetailTable(
-		results,
-		"Resource Analysis (sorted by total tokens)",
-		[]string{"Server", "Resource", "Name", "URI", "Desc", "Total"},
-		func(r *ServerResult) []analyzer.ResourceTokens { return r.ResourceStats },
-		func(res analyzer.ResourceTokens) string { return res.Name },
-		func(res analyzer.ResourceTokens) int { return res.TotalTokens },
-		func(res analyzer.ResourceTokens) []string {
-			return []string{
-				strconv.Itoa(res.NameTokens),
-				strconv.Itoa(res.URITokens),
-				strconv.Itoa(res.DescTokens),
-				strconv.Itoa(res.TotalTokens),
-			}
-		},
-	)
+	renderDetailTable("Tool Analysis (sorted by total tokens)",
+		[]string{"Server", "Tool", "Name", "Desc", "Schema", "Output", "Annot.", "Total"}, tools)
+	renderDetailTable("Prompt Analysis (sorted by total tokens)",
+		[]string{"Server", "Prompt", "Name", "Desc", "Args", "Total"}, prompts)
+	renderDetailTable("Resource Analysis (sorted by total tokens)",
+		[]string{"Server", "Resource", "Name", "URI", "Desc", "Total"}, resources)
 }
