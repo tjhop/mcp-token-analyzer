@@ -1,9 +1,13 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
+	"strings"
 	"testing"
+
+	"github.com/tjhop/mcp-token-analyzer/pkg/analyzer"
 )
 
 // captureOutput redirects *f (os.Stdout or os.Stderr) while fn runs and
@@ -30,4 +34,17 @@ func captureOutput(t *testing.T, f **os.File, fn func()) string {
 	fn()
 	w.Close()
 	return <-out
+}
+
+func TestRenderDetailTables_FailedServerKeepsCountedItems(t *testing.T) {
+	results := []*ServerResult{{
+		Name:      "flaky",
+		Error:     errors.New("listing prompts: backend unavailable"),
+		ToolStats: []analyzer.ToolTokens{{Name: "counted_tool", NameTokens: 2, TotalTokens: 2}},
+	}}
+
+	out := captureOutput(t, &os.Stdout, func() { renderDetailTables(results) })
+	if !strings.Contains(out, "counted_tool") {
+		t.Errorf("detail tables omit the tool counted before the failure:\n%s", out)
+	}
 }

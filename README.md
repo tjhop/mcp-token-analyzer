@@ -122,6 +122,9 @@ Token Analysis Summary
   - Summary table showing token usage per server
   - Detail tables showing per-component token breakdowns (always shown for single-server, opt-in via `--detail` for multi-server)
   - Context window percentage calculation via `--limit`
+  - A server that fails to connect, or whose tool, prompt or resource list fails part-way, shows as `ERROR` in the summary with the reason, is left out of the totals, and makes the run exit non-zero; detail tables still show what was counted before a list failed
+    - A list whose server returns a pagination cursor it already returned fails right away, rather than paging forever
+    - A list the server doesn't implement ("method not found"), such as resource templates on a server with only plain resources, counts as empty with a warning on stderr instead
   - `null` entries in a server's tool, prompt or resource lists are skipped with a warning on stderr; they have nothing to count, so the server's totals are still complete
 
 ## Installation and Usage

@@ -215,7 +215,7 @@ func TestListAll(t *testing.T) {
 				return items, p.next, p.err
 			}
 
-			items, err := listAll(t.Context(), "prompts", fetch)
+			items, err := listAll(t.Context(), "test-server", "prompts", fetch)
 
 			if !errors.Is(err, tt.wantErr) {
 				t.Errorf("err = %v, want %v", err, tt.wantErr)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tjhop/mcp-token-analyzer/pkg/analyzer"
@@ -101,9 +103,16 @@ func newFixtureServer() *mcp.Server {
 // servers require to serve protocol 2026-07-28, until the test ends.
 func serveStateless(t *testing.T, s *mcp.Server) *config.ServerConfig {
 	t.Helper()
+	return serveHTTP(t, s, true)
+}
+
+// serveHTTP serves s over streamable HTTP until the test ends. A stateful
+// go-sdk server negotiates the legacy protocol.
+func serveHTTP(t *testing.T, s *mcp.Server, stateless bool) *config.ServerConfig {
+	t.Helper()
 	handler := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return s },
-		&mcp.StreamableHTTPOptions{Stateless: true},
+		&mcp.StreamableHTTPOptions{Stateless: stateless},
 	)
 	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
@@ -221,6 +230,111 @@ func TestAnalyzeServer_StatelessHTTP(t *testing.T) {
 	}
 }
 
+// TestAnalyzeServer_ListFailure checks that a list failing part-way fails the
+// server, keeps what was counted before the failure, and does not stop the
+// lists after it.
+func TestAnalyzeServer_ListFailure(t *testing.T) {
+	const page2 = "page-2"
+	errBackend := errors.New("backend unavailable")
+
+	s := newFixtureServer()
+	addFixtureTool(s)
+	addFixturePromptAndResources(s)
+	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			switch method {
+			case "tools/list":
+				// The real first page, pointing at a second page that fails.
+				if req.GetParams().(*mcp.ListToolsParams).Cursor == page2 {
+					return nil, errBackend
+				}
+				res, err := next(ctx, method, req)
+				if err == nil {
+					res.(*mcp.ListToolsResult).NextCursor = page2
+				}
+				return res, err
+			case "resources/templates/list":
+				return nil, errBackend
+			}
+			return next(ctx, method, req)
+		}
+	})
+	srv := serveStateless(t, s)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	result := analyzeServer(ctx, "flaky", srv, "", newTestCounter(t))
+	t.Logf("analyzeServer error: %v", result.Error)
+	if result.Error == nil {
+		t.Fatal("expected an error when a list fails")
+	}
+	for _, want := range []string{"listing tools", "listing resource templates", errBackend.Error()} {
+		if !strings.Contains(result.Error.Error(), want) {
+			t.Errorf("error %q does not mention %q", result.Error, want)
+		}
+	}
+
+	if len(result.ToolStats) != 1 || result.TotalToolTokens.TotalTokens == 0 {
+		t.Errorf("want the tool from the first page counted, got %d tool stats, %d tokens",
+			len(result.ToolStats), result.TotalToolTokens.TotalTokens)
+	}
+	if len(result.PromptStats) != 1 {
+		t.Errorf("got %d prompt stats, want 1 from the list after the failed one", len(result.PromptStats))
+	}
+	if len(result.ResourceStats) != 1 {
+		t.Errorf("got %d resource stats, want only the resource, not the failed template", len(result.ResourceStats))
+	}
+}
+
+// TestAnalyzeServer_UnimplementedList checks that a list the server answers
+// with "method not found" counts as empty rather than failing the server.
+// The resources capability covers both resources/list and
+// resources/templates/list, and servers often implement only the first. The
+// error reaches the client differently per protocol: in the response body on
+// a legacy session, as an HTTP 404 carrying it on a 2026-07-28 one.
+func TestAnalyzeServer_UnimplementedList(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		stateless bool
+	}{
+		{name: "legacy_stateful", stateless: false},
+		{name: "stateless", stateless: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newFixtureServer()
+			addFixtureTool(s)
+			addFixturePromptAndResources(s)
+			s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+				return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+					if method == "resources/templates/list" {
+						return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "Method not found"}
+					}
+					return next(ctx, method, req)
+				}
+			})
+			srv := serveHTTP(t, s, tt.stateless)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			var result *ServerResult
+			stderr := captureOutput(t, &os.Stderr, func() {
+				result = analyzeServer(ctx, "no-templates", srv, "", newTestCounter(t))
+			})
+			if result.Error != nil {
+				t.Fatalf("analyzeServer error = %v, want nil for an unimplemented list", result.Error)
+			}
+			if len(result.ResourceStats) != 1 {
+				t.Errorf("got %d resource stats, want the one resource", len(result.ResourceStats))
+			}
+			if !strings.Contains(stderr, "no-templates") || !strings.Contains(stderr, "resource templates") {
+				t.Errorf("stderr %q does not name the server and the unimplemented list", stderr)
+			}
+		})
+	}
+}
+
 // TestAnalyzeServer_RepeatedCursor checks that a prompts/list whose second
 // page points back at itself fails fast. With a positive ttlMs the SDK serves
 // the repeated page from its cache, which no deadline interrupts, so the
@@ -279,6 +393,9 @@ func TestAnalyzeServer_RepeatedCursor(t *testing.T) {
 				t.Fatal("analyzeServer did not return; the repeated cursor was followed")
 			}
 
+			if !errors.Is(result.Error, errRepeatedCursor) {
+				t.Fatalf("Error = %v, want %v", result.Error, errRepeatedCursor)
+			}
 			if len(result.PromptStats) != tt.wantPrompts {
 				t.Errorf("got %d prompt stats, want %d (each page counted once)", len(result.PromptStats), tt.wantPrompts)
 			}

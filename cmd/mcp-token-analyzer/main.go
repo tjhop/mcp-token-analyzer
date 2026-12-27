@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alecthomas/kingpin/v2"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/errgroup"
 
@@ -54,7 +55,9 @@ var (
 
 // ServerResult holds the analysis results for a single MCP server.
 type ServerResult struct {
-	Name                string
+	Name string
+	// Error is set when the counts are missing or incomplete. Stats
+	// gathered before a list failed are kept.
 	Error               error
 	InstructionTokens   int
 	TotalToolTokens     analyzer.ToolTokens
@@ -75,11 +78,6 @@ func (r *ServerResult) TotalTokens() int {
 // logAnalysisError prints an error message for a failed component analysis.
 func logAnalysisError(componentType, name string, err error) {
 	fmt.Fprintf(os.Stderr, "Error analyzing %s %s: %v\n", componentType, name, err)
-}
-
-// logListError prints a warning for a list that could not be fetched in full.
-func logListError(server string, err error) {
-	fmt.Fprintf(os.Stderr, "Warning: %s: %v\n", server, err)
 }
 
 // resolveServerName determines the display name for a server, preferring
@@ -265,15 +263,21 @@ func analyzeClient(ctx context.Context, client *mcpclient.Client, server string,
 	// avoids noisy "Method not found" warnings from servers that don't
 	// implement all capability types.
 	caps := initResp.Capabilities
+	var toolsErr, promptsErr, resourcesErr error
 	if caps != nil && caps.Tools != nil {
-		result.ToolStats, result.TotalToolTokens = analyzeTools(ctx, client, server, counter)
+		result.ToolStats, result.TotalToolTokens, toolsErr = analyzeTools(ctx, client, server, counter)
 	}
 	if caps != nil && caps.Prompts != nil {
-		result.PromptStats, result.TotalPromptTokens = analyzePrompts(ctx, client, server, counter)
+		result.PromptStats, result.TotalPromptTokens, promptsErr = analyzePrompts(ctx, client, server, counter)
 	}
 	if caps != nil && caps.Resources != nil {
-		result.ResourceStats, result.TotalResourceTokens = analyzeResources(ctx, client, server, counter)
+		result.ResourceStats, result.TotalResourceTokens, resourcesErr = analyzeResources(ctx, client, server, counter)
 	}
+
+	// Counts behind a failed list are short, so the server fails as if it
+	// never connected. The stats gathered before the failure stay on the
+	// result for the detail tables.
+	result.Error = errors.Join(toolsErr, promptsErr, resourcesErr)
 
 	return result
 }
@@ -281,11 +285,22 @@ func analyzeClient(ctx context.Context, client *mcpclient.Client, server string,
 // errRepeatedCursor marks a list whose pagination would never end.
 var errRepeatedCursor = errors.New("server repeated a pagination cursor")
 
+// errMethodNotFound matches a JSON-RPC "method not found" error by code
+// anywhere in an error's chain. Over HTTP the SDK wraps the server's error
+// together with a transport error of the same type, so errors.As could pick
+// the wrong one.
+var errMethodNotFound = &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound}
+
 // pageFunc fetches the page of a list method that starts at cursor.
 type pageFunc[T any] func(ctx context.Context, cursor string) (items []*T, nextCursor string, err error)
 
 // listAll fetches every page of a list method. It returns the items received
 // before an error along with the error, which names the list.
+//
+// A capability can cover several list methods (resources covers
+// resources/templates/list too), and servers often implement only some of
+// them. A list the server rejects as "method not found" on the first page is
+// therefore empty, with a warning naming the server, rather than a failure.
 //
 // It stands in for the SDK's paginating iterators (ClientSession.Tools and
 // friends), which follow whatever cursor the server returns. Against a server
@@ -293,13 +308,17 @@ type pageFunc[T any] func(ctx context.Context, cursor string) (items []*T, nextC
 // out. On a 2026-07-28 session, a repeated page with a positive ttlMs is
 // served from the session's list cache instead, with no request and no ctx
 // check, so the loop never ends.
-func listAll[T any](ctx context.Context, list string, fetch pageFunc[T]) ([]*T, error) {
+func listAll[T any](ctx context.Context, server, list string, fetch pageFunc[T]) ([]*T, error) {
 	var all []*T
 	seen := make(map[string]bool)
 	cursor := ""
 	for {
 		items, next, err := fetch(ctx, cursor)
 		if err != nil {
+			if cursor == "" && errors.Is(err, errMethodNotFound) {
+				fmt.Fprintf(os.Stderr, "Warning: %s does not implement listing %s; counted as empty\n", server, list)
+				return nil, nil
+			}
 			return all, fmt.Errorf("listing %s: %w", list, err)
 		}
 		all = append(all, items...)
@@ -325,26 +344,23 @@ func withoutNulls[T any](server, list string, items []*T) []*T {
 }
 
 // analyzeTools lists and analyzes all tools from the server.
-// Returns the per-tool stats and the accumulated totals. A listing error is
-// logged, and the tools listed before it are still counted.
+// Returns the per-tool stats, the accumulated totals, and any listing error;
+// stats for the tools listed before the error are kept.
 // Callers should check server capabilities before calling this function.
 //
 // Note: some variations of mcp.json format have the concept of allowed/denied
 // tools. If/when that is standardized, this project may support it. For now,
 // we always attempt to load and analyze all tools.
-func analyzeTools(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) ([]analyzer.ToolTokens, analyzer.ToolTokens) {
+func analyzeTools(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) ([]analyzer.ToolTokens, analyzer.ToolTokens, error) {
 	total := analyzer.ToolTokens{Name: tableLabelTotal}
 
-	tools, listErr := listAll(ctx, "tools", func(ctx context.Context, cursor string) ([]*mcp.Tool, string, error) {
+	tools, listErr := listAll(ctx, server, "tools", func(ctx context.Context, cursor string) ([]*mcp.Tool, string, error) {
 		res, err := client.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
 		if err != nil {
 			return nil, "", err
 		}
 		return res.Tools, res.NextCursor, nil
 	})
-	if listErr != nil {
-		logListError(server, listErr)
-	}
 	tools = withoutNulls(server, "tools", tools)
 
 	var stats []analyzer.ToolTokens
@@ -358,25 +374,22 @@ func analyzeTools(ctx context.Context, client *mcpclient.Client, server string, 
 		total.Add(toolStats)
 	}
 
-	return stats, total
+	return stats, total, listErr
 }
 
 // analyzePrompts lists and analyzes all prompts from the server.
-// Like analyzeTools, it counts what was listed before a listing error.
+// Like analyzeTools, it keeps the stats gathered before a listing error.
 // Callers should check server capabilities before calling this function.
-func analyzePrompts(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) ([]analyzer.PromptTokens, analyzer.PromptTokens) {
+func analyzePrompts(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) ([]analyzer.PromptTokens, analyzer.PromptTokens, error) {
 	total := analyzer.PromptTokens{Name: tableLabelTotal}
 
-	prompts, listErr := listAll(ctx, "prompts", func(ctx context.Context, cursor string) ([]*mcp.Prompt, string, error) {
+	prompts, listErr := listAll(ctx, server, "prompts", func(ctx context.Context, cursor string) ([]*mcp.Prompt, string, error) {
 		res, err := client.ListPrompts(ctx, &mcp.ListPromptsParams{Cursor: cursor})
 		if err != nil {
 			return nil, "", err
 		}
 		return res.Prompts, res.NextCursor, nil
 	})
-	if listErr != nil {
-		logListError(server, listErr)
-	}
 	prompts = withoutNulls(server, "prompts", prompts)
 
 	var stats []analyzer.PromptTokens
@@ -390,36 +403,30 @@ func analyzePrompts(ctx context.Context, client *mcpclient.Client, server string
 		total.Add(promptStats)
 	}
 
-	return stats, total
+	return stats, total, listErr
 }
 
 // analyzeResources lists and analyzes all resources and resource templates from the server.
-// Like analyzeTools, it counts what was listed before a listing error, and
+// Like analyzeTools, it keeps the stats gathered before a listing error, and
 // a failed resources list does not stop the templates list.
 // Callers should check server capabilities before calling this function.
-func analyzeResources(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) ([]analyzer.ResourceTokens, analyzer.ResourceTokens) {
+func analyzeResources(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) ([]analyzer.ResourceTokens, analyzer.ResourceTokens, error) {
 	total := analyzer.ResourceTokens{Name: tableLabelTotal}
 
-	resources, resourcesErr := listAll(ctx, "resources", func(ctx context.Context, cursor string) ([]*mcp.Resource, string, error) {
+	resources, resourcesErr := listAll(ctx, server, "resources", func(ctx context.Context, cursor string) ([]*mcp.Resource, string, error) {
 		res, err := client.ListResources(ctx, &mcp.ListResourcesParams{Cursor: cursor})
 		if err != nil {
 			return nil, "", err
 		}
 		return res.Resources, res.NextCursor, nil
 	})
-	if resourcesErr != nil {
-		logListError(server, resourcesErr)
-	}
-	templates, templatesErr := listAll(ctx, "resource templates", func(ctx context.Context, cursor string) ([]*mcp.ResourceTemplate, string, error) {
+	templates, templatesErr := listAll(ctx, server, "resource templates", func(ctx context.Context, cursor string) ([]*mcp.ResourceTemplate, string, error) {
 		res, err := client.ListResourceTemplates(ctx, &mcp.ListResourceTemplatesParams{Cursor: cursor})
 		if err != nil {
 			return nil, "", err
 		}
 		return res.ResourceTemplates, res.NextCursor, nil
 	})
-	if templatesErr != nil {
-		logListError(server, templatesErr)
-	}
 	resources = withoutNulls(server, "resources", resources)
 	templates = withoutNulls(server, "resource templates", templates)
 
@@ -444,7 +451,7 @@ func analyzeResources(ctx context.Context, client *mcpclient.Client, server stri
 		total.Add(templateStats)
 	}
 
-	return stats, total
+	return stats, total, errors.Join(resourcesErr, templatesErr)
 }
 
 // connectAndAnalyzeAll connects to all servers in parallel and returns results.

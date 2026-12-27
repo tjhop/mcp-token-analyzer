@@ -88,7 +88,9 @@ type detailItem[T any] struct {
 }
 
 // renderDetailTable collects items from all server results, sorts by total tokens,
-// and renders a per-component detail table.
+// and renders a per-component detail table. A server whose listing failed
+// part-way contributes the items counted before the failure, so the detail
+// shows what its ERROR row in the summary leaves out.
 func renderDetailTable[T any](
 	results []*ServerResult,
 	title string,
@@ -100,9 +102,6 @@ func renderDetailTable[T any](
 ) {
 	var items []detailItem[T]
 	for _, r := range results {
-		if r.Error != nil {
-			continue
-		}
 		for _, item := range extract(r) {
 			items = append(items, detailItem[T]{
 				Server: r.Name,
