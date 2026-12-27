@@ -157,15 +157,11 @@ func buildConfigFromFlags() (*config.Config, error) {
 
 	switch *flagMCPTransport {
 	case "stdio":
-		if *flagMCPCommand == "" {
+		parts := strings.Fields(*flagMCPCommand)
+		if len(parts) == 0 {
 			return nil, errors.New("--mcp.command is required for stdio transport in single-server mode")
 		}
-		// Parse command string into command + args
-		parts := strings.Fields(*flagMCPCommand)
-		srv.Command = parts[0]
-		if len(parts) > 1 {
-			srv.Args = parts[1:]
-		}
+		srv.Command, srv.Args = parts[0], parts[1:]
 	case "http", "streamable-http":
 		if *flagMCPURL == "" {
 			return nil, errors.New("--mcp.url is required for http transport in single-server mode")

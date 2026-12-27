@@ -142,6 +142,22 @@ func TestResolveServerName(t *testing.T) {
 	}
 }
 
+func TestBuildConfigFromFlags_BlankCommand(t *testing.T) {
+	setVar(t, flagMCPTransport, "stdio")
+	setVar(t, flagMCPCommand, " ")
+	if _, err := buildConfigFromFlags(); err == nil {
+		t.Error("expected an error for a blank --mcp.command")
+	}
+}
+
+// setVar sets a flag or package variable until the test ends.
+func setVar[T any](t *testing.T, v *T, value T) {
+	t.Helper()
+	orig := *v
+	*v = value
+	t.Cleanup(func() { *v = orig })
+}
+
 func TestListAll(t *testing.T) {
 	type page struct {
 		names []string
