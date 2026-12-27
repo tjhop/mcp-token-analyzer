@@ -136,7 +136,7 @@ Token Analysis Summary
 With a working go environment, the tool can be installed like so:
 
 ```bash
-go install github.com/tjhop/mcp-token-analyzer@latest
+go install github.com/tjhop/mcp-token-analyzer/cmd/mcp-token-analyzer@latest
 /path/to/mcp-token-analyzer <flags>
 ```
 
@@ -159,7 +159,7 @@ make build
 
 ## Security and Authentication
 
-OAuth 2.0 and custom TLS configuration fields are parsed from config files but not yet implemented. When present, a warning is emitted. See the [ROADMAP](ROADMAP.md) for planned authentication support.
+OAuth 2.0 and custom TLS configuration fields are parsed from config files but not yet implemented. When present, a warning is emitted.
 
 ## Development
 ### Development Environment with Devbox + Direnv
@@ -293,5 +293,6 @@ Flags:
   -f, --config=CONFIG            Path to mcp.json config file
   -s, --server=SERVER            Analyze only this named server from config
       --[no-]detail              Show detailed per-server tables
-      --limit=LIMIT              Context window limit for percentage calculation
+      --limit=LIMIT              Optional context window limit for percentage
+                                 calculation
 ```
