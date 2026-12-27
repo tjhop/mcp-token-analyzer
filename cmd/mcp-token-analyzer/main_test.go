@@ -85,58 +85,20 @@ func TestServerResult_TotalTokens(t *testing.T) {
 
 func TestResolveServerName(t *testing.T) {
 	tests := []struct {
-		name           string
-		configuredName string
-		serverInfo     *mcp.Implementation
-		want           string
+		name       string
+		configured string
+		serverInfo *mcp.Implementation
+		want       string
 	}{
-		{
-			name:           "configured_name_only",
-			configuredName: "my-server",
-			serverInfo:     nil,
-			want:           "my-server",
-		},
-		{
-			name:           "configured_name_takes_precedence",
-			configuredName: "configured",
-			serverInfo:     &mcp.Implementation{Name: "server-reported"},
-			want:           "configured",
-		},
-		{
-			name:           "serverinfo_name_when_no_configured",
-			configuredName: "",
-			serverInfo:     &mcp.Implementation{Name: "server-reported"},
-			want:           "server-reported",
-		},
-		{
-			name:           "serverinfo_with_version",
-			configuredName: "",
-			serverInfo:     &mcp.Implementation{Name: "my-mcp-server", Version: "1.0.0"},
-			want:           "my-mcp-server",
-		},
-		{
-			name:           "both_empty_returns_unknown",
-			configuredName: "",
-			serverInfo:     nil,
-			want:           unknownServerName,
-		},
-		{
-			name:           "serverinfo_with_empty_name_falls_through",
-			configuredName: "",
-			serverInfo:     &mcp.Implementation{Name: "", Version: "1.0.0"},
-			want:           unknownServerName,
-		},
-		{
-			name:           "configured_empty_string_uses_serverinfo",
-			configuredName: "",
-			serverInfo:     &mcp.Implementation{Name: "fallback-name"},
-			want:           "fallback-name",
-		},
+		{"configured_wins", "configured", &mcp.Implementation{Name: "reported"}, "configured"},
+		{"reported", "", &mcp.Implementation{Name: "reported"}, "reported"},
+		{"no_server_info", "", nil, unknownServerName},
+		{"empty_reported_name", "", &mcp.Implementation{}, unknownServerName},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := resolveServerName(tt.configuredName, tt.serverInfo); got != tt.want {
-				t.Errorf("resolveServerName(%q, %v) = %q, want %q", tt.configuredName, tt.serverInfo, got, tt.want)
+			if got := resolveServerName(tt.configured, tt.serverInfo); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -189,6 +151,16 @@ func TestListAll(t *testing.T) {
 			},
 			wantNames: []string{"a"},
 			wantErr:   errBackend,
+		},
+		{
+			// Only on the first page does it mean the list is unimplemented.
+			name: "method_not_found_on_a_later_page",
+			pages: map[string]page{
+				"":   {names: []string{"a"}, next: "c1"},
+				"c1": {err: errMethodNotFound},
+			},
+			wantNames: []string{"a"},
+			wantErr:   errMethodNotFound,
 		},
 		{
 			name: "page_repeats_its_own_cursor",
