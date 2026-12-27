@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -124,6 +125,33 @@ func TestHeaderRoundTripper(t *testing.T) {
 			t.Fatal("base round tripper did not receive a request")
 		}
 	})
+}
+
+func TestHeaderRoundTripper_SDKHeadersWin(t *testing.T) {
+	mock := &mockRoundTripper{}
+	rt := &headerRoundTripper{
+		base: mock,
+		headers: map[string]string{
+			"content-type": "text/plain", // matched case-insensitively
+			"X-Api-Key":    "config",
+		},
+	}
+
+	req, err := http.NewRequest(http.MethodPost, "http://example.com", nil)
+	if err != nil {
+		t.Fatalf("failed to create request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if _, err := rt.RoundTrip(req); err != nil {
+		t.Fatalf("RoundTrip returned error: %v", err)
+	}
+
+	if got := mock.received.Header.Values("Content-Type"); !slices.Equal(got, []string{"application/json"}) {
+		t.Errorf("Content-Type = %q, want only the SDK's value", got)
+	}
+	if got := mock.received.Header.Get("X-Api-Key"); got != "config" {
+		t.Errorf("X-Api-Key = %q, want the configured value", got)
+	}
 }
 
 // TestNewHTTPClient_CrossOriginRedirect checks that the SDK's redirect policy

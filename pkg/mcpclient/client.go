@@ -166,7 +166,10 @@ func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	// Clone the request to avoid mutating the original
 	reqCopy := req.Clone(req.Context())
 	for k, v := range h.headers {
-		reqCopy.Header.Set(k, v)
+		// The SDK's own headers carry protocol state, so they win.
+		if len(reqCopy.Header.Values(k)) == 0 {
+			reqCopy.Header.Set(k, v)
+		}
 	}
 	return h.base.RoundTrip(reqCopy)
 }
