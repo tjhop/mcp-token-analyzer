@@ -44,14 +44,8 @@ type ResourceTokens struct {
 	TotalTokens int
 }
 
-// TokenCounter wraps tiktoken to provide thread-safe token counting for MCP artifacts.
-//
-// Thread safety: The underlying tiktoken encoder is not documented as thread-safe,
-// so TokenCounter uses a mutex to serialize access. When analyzing multiple servers
-// concurrently, all goroutines share the same TokenCounter instance, creating a
-// serialization point. This is acceptable for the current use case since token
-// counting is fast relative to network I/O, but could be optimized by using a
-// pool of encoders if profiling shows contention.
+// TokenCounter counts tokens for MCP artifacts. It is safe for concurrent use;
+// tiktoken-go does not document its encoder as such, so a mutex guards it.
 type TokenCounter struct {
 	mu  sync.Mutex
 	enc *tiktoken.Tiktoken
@@ -84,7 +78,6 @@ func NewTokenCounter(model string) (*TokenCounter, error) {
 }
 
 // CountTokens returns the number of tokens in the given text.
-// It is safe for concurrent use.
 func (c *TokenCounter) CountTokens(text string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -92,58 +85,51 @@ func (c *TokenCounter) CountTokens(text string) int {
 	return len(c.enc.Encode(text, nil, nil))
 }
 
+// countJSON returns the number of tokens in v's JSON encoding.
+func (c *TokenCounter) countJSON(v any) (int, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return 0, err
+	}
+	return c.CountTokens(string(b)), nil
+}
+
 // AnalyzeTool counts tokens in a tool's name, description, input schema,
 // output schema, and annotations.
 func (c *TokenCounter) AnalyzeTool(tool *mcp.Tool) (ToolTokens, error) {
-	schemaBytes, err := json.Marshal(tool.InputSchema)
-	if err != nil {
+	t := ToolTokens{
+		Name:       tool.Name,
+		NameTokens: c.CountTokens(tool.Name),
+		DescTokens: c.CountTokens(tool.Description),
+	}
+
+	var err error
+	if t.SchemaTokens, err = c.countJSON(tool.InputSchema); err != nil {
 		return ToolTokens{}, fmt.Errorf("failed to marshal input schema: %w", err)
 	}
-
-	nameTokens := c.CountTokens(tool.Name)
-	descTokens := c.CountTokens(tool.Description)
-	schemaTokens := c.CountTokens(string(schemaBytes))
-
-	var outputSchemaTokens int
 	if tool.OutputSchema != nil {
-		outputBytes, err := json.Marshal(tool.OutputSchema)
-		if err != nil {
+		if t.OutputSchemaTokens, err = c.countJSON(tool.OutputSchema); err != nil {
 			return ToolTokens{}, fmt.Errorf("failed to marshal output schema: %w", err)
 		}
-		outputSchemaTokens = c.CountTokens(string(outputBytes))
 	}
-
-	var annotationsTokens int
 	if tool.Annotations != nil {
-		annotBytes, err := json.Marshal(tool.Annotations)
-		if err != nil {
+		if t.AnnotationsTokens, err = c.countJSON(tool.Annotations); err != nil {
 			return ToolTokens{}, fmt.Errorf("failed to marshal annotations: %w", err)
 		}
-		annotationsTokens = c.CountTokens(string(annotBytes))
 	}
 
-	return ToolTokens{
-		Name:               tool.Name,
-		NameTokens:         nameTokens,
-		DescTokens:         descTokens,
-		SchemaTokens:       schemaTokens,
-		OutputSchemaTokens: outputSchemaTokens,
-		AnnotationsTokens:  annotationsTokens,
-		TotalTokens:        nameTokens + descTokens + schemaTokens + outputSchemaTokens + annotationsTokens,
-	}, nil
+	t.TotalTokens = t.NameTokens + t.DescTokens + t.SchemaTokens + t.OutputSchemaTokens + t.AnnotationsTokens
+	return t, nil
 }
 
 // AnalyzePrompt counts tokens in a prompt's name, description, and arguments.
 func (c *TokenCounter) AnalyzePrompt(prompt *mcp.Prompt) (PromptTokens, error) {
-	argsBytes, err := json.Marshal(prompt.Arguments)
+	argsTokens, err := c.countJSON(prompt.Arguments)
 	if err != nil {
 		return PromptTokens{}, fmt.Errorf("failed to marshal prompt arguments: %w", err)
 	}
-	argsStr := string(argsBytes)
-
 	nameTokens := c.CountTokens(prompt.Name)
 	descTokens := c.CountTokens(prompt.Description)
-	argsTokens := c.CountTokens(argsStr)
 
 	return PromptTokens{
 		Name:        prompt.Name,
@@ -155,31 +141,25 @@ func (c *TokenCounter) AnalyzePrompt(prompt *mcp.Prompt) (PromptTokens, error) {
 }
 
 // AnalyzeResource counts tokens in a resource's name, URI, and description.
-func (c *TokenCounter) AnalyzeResource(resource *mcp.Resource) (ResourceTokens, error) {
-	nameTokens := c.CountTokens(resource.Name)
-	uriTokens := c.CountTokens(resource.URI)
-	descTokens := c.CountTokens(resource.Description)
-
-	return ResourceTokens{
-		Name:        resource.Name,
-		NameTokens:  nameTokens,
-		URITokens:   uriTokens,
-		DescTokens:  descTokens,
-		TotalTokens: nameTokens + uriTokens + descTokens,
-	}, nil
+func (c *TokenCounter) AnalyzeResource(r *mcp.Resource) ResourceTokens {
+	return c.resourceTokens(r.Name, r.URI, r.Description)
 }
 
 // AnalyzeResourceTemplate counts tokens in a resource template's name, URI template, and description.
-func (c *TokenCounter) AnalyzeResourceTemplate(template *mcp.ResourceTemplate) (ResourceTokens, error) {
-	nameTokens := c.CountTokens(template.Name)
-	uriTokens := c.CountTokens(template.URITemplate)
-	descTokens := c.CountTokens(template.Description)
+func (c *TokenCounter) AnalyzeResourceTemplate(t *mcp.ResourceTemplate) ResourceTokens {
+	return c.resourceTokens(t.Name, t.URITemplate, t.Description)
+}
+
+func (c *TokenCounter) resourceTokens(name, uri, desc string) ResourceTokens {
+	nameTokens := c.CountTokens(name)
+	uriTokens := c.CountTokens(uri)
+	descTokens := c.CountTokens(desc)
 
 	return ResourceTokens{
-		Name:        template.Name,
+		Name:        name,
 		NameTokens:  nameTokens,
 		URITokens:   uriTokens,
 		DescTokens:  descTokens,
 		TotalTokens: nameTokens + uriTokens + descTokens,
-	}, nil
+	}
 }

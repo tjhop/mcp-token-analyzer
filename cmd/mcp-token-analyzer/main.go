@@ -420,21 +420,13 @@ func analyzeResources(ctx context.Context, client *mcpclient.Client, server stri
 	templates = withoutNulls(server, "resource templates", templates)
 
 	for _, resource := range resources {
-		resourceStats, err := counter.AnalyzeResource(resource)
-		if err != nil {
-			logAnalysisError("resource", resource.Name, err)
-			continue
-		}
+		resourceStats := counter.AnalyzeResource(resource)
 		stats = append(stats, resourceStats)
 		total += resourceStats.TotalTokens
 	}
 
 	for _, template := range templates {
-		templateStats, err := counter.AnalyzeResourceTemplate(template)
-		if err != nil {
-			logAnalysisError("resource template", template.Name, err)
-			continue
-		}
+		templateStats := counter.AnalyzeResourceTemplate(template)
 		stats = append(stats, templateStats)
 		total += templateStats.TotalTokens
 	}

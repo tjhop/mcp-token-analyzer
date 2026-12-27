@@ -32,6 +32,16 @@ func TestAnalyzeTool(t *testing.T) {
 	}
 }
 
+// TestAnalyzeTool_OptionalParts checks that an output schema or annotations
+// the tool doesn't have cost nothing, rather than the one token of a "null".
+func TestAnalyzeTool_OptionalParts(t *testing.T) {
+	got, err := newTestCounter(t).AnalyzeTool(&mcp.Tool{Name: "query", InputSchema: map[string]any{}})
+	want := ToolTokens{Name: "query", NameTokens: 1, SchemaTokens: 1, TotalTokens: 2}
+	if err != nil || got != want {
+		t.Errorf("AnalyzeTool (err %v):\ngot  %+v\nwant %+v", err, got, want)
+	}
+}
+
 func TestAnalyzePrompt(t *testing.T) {
 	got, err := newTestCounter(t).AnalyzePrompt(&mcp.Prompt{
 		Name:        "test-prompt",
@@ -51,17 +61,17 @@ func TestAnalyzeResource(t *testing.T) {
 	counter := newTestCounter(t)
 	want := ResourceTokens{Name: "docs", NameTokens: 1, URITokens: 6, DescTokens: 2, TotalTokens: 9}
 
-	got, err := counter.AnalyzeResource(&mcp.Resource{
+	got := counter.AnalyzeResource(&mcp.Resource{
 		Name: "docs", URI: "file:///test/{path}", Description: "Some docs",
 	})
-	if err != nil || got != want {
-		t.Errorf("resource (err %v):\ngot  %+v\nwant %+v", err, got, want)
+	if got != want {
+		t.Errorf("resource:\ngot  %+v\nwant %+v", got, want)
 	}
-	got, err = counter.AnalyzeResourceTemplate(&mcp.ResourceTemplate{
+	got = counter.AnalyzeResourceTemplate(&mcp.ResourceTemplate{
 		Name: "docs", URITemplate: "file:///test/{path}", Description: "Some docs",
 	})
-	if err != nil || got != want {
-		t.Errorf("resource template (err %v):\ngot  %+v\nwant %+v", err, got, want)
+	if got != want {
+		t.Errorf("resource template:\ngot  %+v\nwant %+v", got, want)
 	}
 }
 
