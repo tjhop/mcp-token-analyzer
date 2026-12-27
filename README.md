@@ -122,6 +122,7 @@ Token Analysis Summary
   - Summary table showing token usage per server
   - Detail tables showing per-component token breakdowns (always shown for single-server, opt-in via `--detail` for multi-server)
   - Context window percentage calculation via `--limit`
+  - `null` entries in a server's tool, prompt or resource lists are skipped with a warning on stderr; they have nothing to count, so the server's totals are still complete
 
 ## Installation and Usage
 

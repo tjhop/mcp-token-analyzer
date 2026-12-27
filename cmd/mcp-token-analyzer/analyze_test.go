@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -280,6 +283,60 @@ func TestAnalyzeServer_RepeatedCursor(t *testing.T) {
 				t.Errorf("got %d prompt stats, want %d (each page counted once)", len(result.PromptStats), tt.wantPrompts)
 			}
 		})
+	}
+}
+
+// TestAnalyzeServer_NullEntries checks that null entries in the prompts,
+// resources and resource templates lists are skipped with a warning naming
+// the server and list. The SDK drops null tools itself, but passes these
+// lists through as decoded.
+func TestAnalyzeServer_NullEntries(t *testing.T) {
+	s := newFixtureServer()
+	addFixturePromptAndResources(s)
+	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := next(ctx, method, req)
+			if err != nil {
+				return res, err
+			}
+			switch r := res.(type) {
+			case *mcp.ListPromptsResult:
+				r.Prompts = append([]*mcp.Prompt{nil}, r.Prompts...)
+			case *mcp.ListResourcesResult:
+				r.Resources = append([]*mcp.Resource{nil}, r.Resources...)
+			case *mcp.ListResourceTemplatesResult:
+				r.ResourceTemplates = append([]*mcp.ResourceTemplate{nil}, r.ResourceTemplates...)
+			}
+			return res, nil
+		}
+	})
+	srv := serveStateless(t, s)
+	counter := newTestCounter(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	var result *ServerResult
+	stderr := captureOutput(t, &os.Stderr, func() {
+		// No configured name, so the warnings must use the server-reported one.
+		result = analyzeServer(ctx, "", srv, "", counter)
+	})
+	t.Logf("stderr:\n%s", stderr)
+
+	if result.Error != nil {
+		t.Fatalf("analyzeServer returned error: %v", result.Error)
+	}
+	if len(result.PromptStats) != 1 {
+		t.Errorf("got %d prompt stats, want 1", len(result.PromptStats))
+	}
+	if len(result.ResourceStats) != 2 {
+		t.Errorf("got %d resource stats, want 2 (one resource, one template)", len(result.ResourceStats))
+	}
+	for _, list := range []string{"prompts", "resources", "resource templates"} {
+		want := fmt.Sprintf("%s returned 1 null %s", fixtureServerName, list)
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q", want)
+		}
 	}
 }
 
