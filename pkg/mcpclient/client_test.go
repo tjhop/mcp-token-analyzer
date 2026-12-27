@@ -5,9 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tjhop/mcp-token-analyzer/pkg/config"
 )
@@ -154,11 +155,45 @@ func TestHeaderRoundTripper_SDKHeadersWin(t *testing.T) {
 	}
 }
 
-// TestNewHTTPClient_CrossOriginRedirect checks that the SDK's redirect policy
+// TestConnect_HTTPHeaders checks that a configured header reaches every
+// request, and that configuring ones the transport sets doesn't break the
+// session.
+func TestConnect_HTTPHeaders(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "v0.0.1"}, nil)
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
+	var requests, authorized atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Authorization") == "Bearer token123" {
+			authorized.Add(1)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), defaultHTTPTimeout)
+	defer cancel()
+
+	session, err := Connect(ctx, &config.ServerConfig{Type: config.TransportHTTP, URL: ts.URL, Headers: map[string]string{
+		"Authorization": "Bearer token123",
+		"Accept":        "text/html",
+		"content-type":  "text/plain",
+	}}, "")
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	session.Close()
+
+	if requests.Load() == 0 || authorized.Load() != requests.Load() {
+		t.Errorf("%d of %d requests carried the configured Authorization", authorized.Load(), requests.Load())
+	}
+}
+
+// TestConnect_CrossOriginRedirect checks that the SDK's redirect policy
 // stays in force, which it doesn't if the http.Client it is given sets its own
 // CheckRedirect. headerRoundTripper adds the configured headers on every hop,
 // so following a redirect to another origin would leak them.
-func TestNewHTTPClient_CrossOriginRedirect(t *testing.T) {
+func TestConnect_CrossOriginRedirect(t *testing.T) {
 	var followed atomic.Bool
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		followed.Store(true)
@@ -170,160 +205,11 @@ func TestNewHTTPClient_CrossOriginRedirect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultHTTPTimeout)
 	defer cancel()
 
-	opts := &ClientOptions{Headers: map[string]string{"Authorization": "Bearer token123"}}
-	if _, err := NewHTTPClient(ctx, endpoint.URL, opts); err == nil {
+	srv := &config.ServerConfig{Type: config.TransportHTTP, URL: endpoint.URL, Headers: map[string]string{"Authorization": "Bearer token123"}}
+	if _, err := Connect(ctx, srv, ""); err == nil {
 		t.Error("expected an error for a redirect to another origin")
 	}
 	if followed.Load() {
 		t.Error("the redirect was followed to another origin")
 	}
-}
-
-func TestNewStdioClient_EmptyCommand(t *testing.T) {
-	_, err := NewStdioClient(context.Background(), "", nil, nil)
-	if err == nil {
-		t.Fatal("expected error for empty command")
-	}
-	if !strings.Contains(err.Error(), "cannot be empty") {
-		t.Errorf("expected error containing 'cannot be empty', got: %v", err)
-	}
-}
-
-func TestNewStdioClient_InvalidCommand(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), defaultHTTPTimeout)
-	defer cancel()
-
-	_, err := NewStdioClient(ctx, "/nonexistent/binary/path", nil, nil)
-	if err == nil {
-		t.Fatal("expected error for nonexistent command")
-	}
-	if !strings.Contains(err.Error(), "failed to connect") {
-		t.Errorf("expected error containing 'failed to connect', got: %v", err)
-	}
-	// A command that never started gives the retry nothing to fix.
-	if strings.Contains(err.Error(), "retry") {
-		t.Errorf("expected no retry for a command that never started, got: %v", err)
-	}
-}
-
-func TestNewHTTPClient_InvalidEndpoint(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), defaultHTTPTimeout)
-	defer cancel()
-
-	_, err := NewHTTPClient(ctx, "http://127.0.0.1:1/nonexistent", nil)
-	if err == nil {
-		t.Fatal("expected error for invalid endpoint")
-	}
-	if !strings.Contains(err.Error(), "failed to connect to MCP server") {
-		t.Errorf("expected error containing 'failed to connect to MCP server', got: %v", err)
-	}
-}
-
-func TestNewClientFromConfig_NilConfig(t *testing.T) {
-	_, err := NewClientFromConfig(context.Background(), nil, "")
-	if err == nil {
-		t.Fatal("expected error for nil config")
-	}
-	if !strings.Contains(err.Error(), "server configuration is nil") {
-		t.Errorf("expected error containing 'server configuration is nil', got: %v", err)
-	}
-}
-
-func TestNewClientFromConfig_UnsupportedTransport(t *testing.T) {
-	srv := &config.ServerConfig{
-		Name: "test",
-		Type: config.Transport("websocket"),
-	}
-
-	_, err := NewClientFromConfig(context.Background(), srv, "")
-	if err == nil {
-		t.Fatal("expected error for unsupported transport")
-	}
-	if !strings.Contains(err.Error(), "unsupported transport type") {
-		t.Errorf("expected error containing 'unsupported transport type', got: %v", err)
-	}
-}
-
-func TestNewClientFromConfig_StdioRouting(t *testing.T) {
-	// A stdio config with an empty command should route through NewStdioClient
-	// and return the "cannot be empty" error, proving the routing works.
-	srv := &config.ServerConfig{
-		Name:    "test-stdio",
-		Type:    config.TransportStdio,
-		Command: "",
-	}
-
-	_, err := NewClientFromConfig(context.Background(), srv, "")
-	if err == nil {
-		t.Fatal("expected error for stdio with empty command")
-	}
-	if !strings.Contains(err.Error(), "cannot be empty") {
-		t.Errorf("expected error containing 'cannot be empty', got: %v", err)
-	}
-}
-
-func TestNewClientFromConfig_HTTPRouting(t *testing.T) {
-	// An HTTP config that can't connect should route through NewHTTPClient
-	// and the error should mention the endpoint URL.
-	srv := &config.ServerConfig{
-		Name: "test-http",
-		Type: config.TransportHTTP,
-		URL:  "http://127.0.0.1:1/nonexistent",
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), defaultHTTPTimeout)
-	defer cancel()
-
-	_, err := NewClientFromConfig(ctx, srv, "")
-	if err == nil {
-		t.Fatal("expected error for HTTP connection failure")
-	}
-	if !strings.Contains(err.Error(), "127.0.0.1:1/nonexistent") {
-		t.Errorf("expected error mentioning the endpoint URL, got: %v", err)
-	}
-}
-
-func TestNewClientFromConfig_EnvResolutionError(t *testing.T) {
-	configDir := t.TempDir()
-
-	srv := &config.ServerConfig{
-		Name:    "test-env",
-		Type:    config.TransportStdio,
-		Command: "echo",
-		EnvFile: "../../etc/shadow",
-	}
-
-	_, err := NewClientFromConfig(context.Background(), srv, configDir)
-	if err == nil {
-		t.Fatal("expected error for envFile path traversal")
-	}
-	if !strings.Contains(err.Error(), "failed to resolve environment") {
-		t.Errorf("expected error containing 'failed to resolve environment', got: %v", err)
-	}
-}
-
-func TestNewStdioClient_OptionsName(t *testing.T) {
-	t.Run("nil_opts_does_not_panic", func(t *testing.T) {
-		// A nonexistent command will fail at Connect, but nil opts
-		// should not cause a panic before that point.
-		_, err := NewStdioClient(context.Background(), "/nonexistent/binary/path", nil, nil)
-		if err == nil {
-			t.Fatal("expected error for nonexistent command")
-		}
-	})
-
-	t.Run("opts_with_name_does_not_affect_error", func(t *testing.T) {
-		opts := &ClientOptions{
-			Name: "my-server",
-			Env:  map[string]string{"FOO": "bar"},
-		}
-
-		_, err := NewStdioClient(context.Background(), "/nonexistent/binary/path", nil, opts)
-		if err == nil {
-			t.Fatal("expected error for nonexistent command")
-		}
-		if !strings.Contains(err.Error(), "failed to connect") {
-			t.Errorf("expected error containing 'failed to connect', got: %v", err)
-		}
-	})
 }

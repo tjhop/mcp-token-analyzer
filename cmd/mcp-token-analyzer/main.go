@@ -227,27 +227,27 @@ func analyzeServer(ctx context.Context, name string, srv *config.ServerConfig, c
 	ctx, cancel := context.WithTimeout(ctx, serverAnalysisTimeout)
 	defer cancel()
 
-	client, err := mcpclient.NewClientFromConfig(ctx, srv, configDir)
+	session, err := mcpclient.Connect(ctx, srv, configDir)
 	if err != nil {
 		return &ServerResult{Name: resolveServerName(name, nil), Error: err}
 	}
-	defer client.Close()
+	defer session.Close()
 
 	// Resolved before listing so that warnings can name the server.
 	var serverInfo *mcp.Implementation
-	if initResp := client.InitializeResult(); initResp != nil {
+	if initResp := session.InitializeResult(); initResp != nil {
 		serverInfo = initResp.ServerInfo
 	}
 
-	return analyzeClient(ctx, client, resolveServerName(name, serverInfo), counter)
+	return analyzeClient(ctx, session, resolveServerName(name, serverInfo), counter)
 }
 
-// analyzeClient performs the analysis on an already-connected client. The
+// analyzeClient performs the analysis on an already-connected session. The
 // server name labels the result and any warnings.
-func analyzeClient(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) *ServerResult {
+func analyzeClient(ctx context.Context, session *mcp.ClientSession, server string, counter *analyzer.TokenCounter) *ServerResult {
 	result := &ServerResult{Name: server}
 
-	initResp := client.InitializeResult()
+	initResp := session.InitializeResult()
 	if initResp == nil {
 		result.Error = errors.New("MCP session not initialized")
 		return result
@@ -262,13 +262,13 @@ func analyzeClient(ctx context.Context, client *mcpclient.Client, server string,
 	caps := initResp.Capabilities
 	var toolsErr, promptsErr, resourcesErr error
 	if caps != nil && caps.Tools != nil {
-		result.ToolStats, result.ToolTokens, toolsErr = analyzeTools(ctx, client, server, counter)
+		result.ToolStats, result.ToolTokens, toolsErr = analyzeTools(ctx, session, server, counter)
 	}
 	if caps != nil && caps.Prompts != nil {
-		result.PromptStats, result.PromptTokens, promptsErr = analyzePrompts(ctx, client, server, counter)
+		result.PromptStats, result.PromptTokens, promptsErr = analyzePrompts(ctx, session, server, counter)
 	}
 	if caps != nil && caps.Resources != nil {
-		result.ResourceStats, result.ResourceTokens, resourcesErr = analyzeResources(ctx, client, server, counter)
+		result.ResourceStats, result.ResourceTokens, resourcesErr = analyzeResources(ctx, session, server, counter)
 	}
 
 	// Counts behind a failed list are short, so the server fails as if it
@@ -348,9 +348,9 @@ func withoutNulls[T any](server, list string, items []*T) []*T {
 // Note: some variations of mcp.json format have the concept of allowed/denied
 // tools. If/when that is standardized, this project may support it. For now,
 // we always attempt to load and analyze all tools.
-func analyzeTools(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) (stats []analyzer.ToolTokens, total int, err error) {
+func analyzeTools(ctx context.Context, session *mcp.ClientSession, server string, counter *analyzer.TokenCounter) (stats []analyzer.ToolTokens, total int, err error) {
 	tools, listErr := listAll(ctx, server, "tools", func(ctx context.Context, cursor string) ([]*mcp.Tool, string, error) {
-		res, err := client.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
+		res, err := session.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
 		if err != nil {
 			return nil, "", err
 		}
@@ -374,9 +374,9 @@ func analyzeTools(ctx context.Context, client *mcpclient.Client, server string, 
 // analyzePrompts lists and analyzes all prompts from the server.
 // Like analyzeTools, it keeps the stats gathered before a listing error.
 // Callers should check server capabilities before calling this function.
-func analyzePrompts(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) (stats []analyzer.PromptTokens, total int, err error) {
+func analyzePrompts(ctx context.Context, session *mcp.ClientSession, server string, counter *analyzer.TokenCounter) (stats []analyzer.PromptTokens, total int, err error) {
 	prompts, listErr := listAll(ctx, server, "prompts", func(ctx context.Context, cursor string) ([]*mcp.Prompt, string, error) {
-		res, err := client.ListPrompts(ctx, &mcp.ListPromptsParams{Cursor: cursor})
+		res, err := session.ListPrompts(ctx, &mcp.ListPromptsParams{Cursor: cursor})
 		if err != nil {
 			return nil, "", err
 		}
@@ -401,16 +401,16 @@ func analyzePrompts(ctx context.Context, client *mcpclient.Client, server string
 // Like analyzeTools, it keeps the stats gathered before a listing error, and
 // a failed resources list does not stop the templates list.
 // Callers should check server capabilities before calling this function.
-func analyzeResources(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) (stats []analyzer.ResourceTokens, total int, err error) {
+func analyzeResources(ctx context.Context, session *mcp.ClientSession, server string, counter *analyzer.TokenCounter) (stats []analyzer.ResourceTokens, total int, err error) {
 	resources, resourcesErr := listAll(ctx, server, "resources", func(ctx context.Context, cursor string) ([]*mcp.Resource, string, error) {
-		res, err := client.ListResources(ctx, &mcp.ListResourcesParams{Cursor: cursor})
+		res, err := session.ListResources(ctx, &mcp.ListResourcesParams{Cursor: cursor})
 		if err != nil {
 			return nil, "", err
 		}
 		return res.Resources, res.NextCursor, nil
 	})
 	templates, templatesErr := listAll(ctx, server, "resource templates", func(ctx context.Context, cursor string) ([]*mcp.ResourceTemplate, string, error) {
-		res, err := client.ListResourceTemplates(ctx, &mcp.ListResourceTemplatesParams{Cursor: cursor})
+		res, err := session.ListResourceTemplates(ctx, &mcp.ListResourceTemplatesParams{Cursor: cursor})
 		if err != nil {
 			return nil, "", err
 		}
