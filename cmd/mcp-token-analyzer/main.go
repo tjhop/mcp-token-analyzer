@@ -76,6 +76,11 @@ func logAnalysisError(componentType, name string, err error) {
 	fmt.Fprintf(os.Stderr, "Error analyzing %s %s: %v\n", componentType, name, err)
 }
 
+// logListError prints a warning for a list that could not be fetched in full.
+func logListError(server string, err error) {
+	fmt.Fprintf(os.Stderr, "Warning: %s: %v\n", server, err)
+}
+
 // resolveServerName determines the display name for a server, preferring
 // the configured name over the server-reported name.
 func resolveServerName(configuredName string, serverInfo *mcp.Implementation) string {
@@ -276,9 +281,45 @@ func analyzeClient(ctx context.Context, client *mcpclient.Client, counter *analy
 	return result
 }
 
+// errRepeatedCursor marks a list whose pagination would never end.
+var errRepeatedCursor = errors.New("server repeated a pagination cursor")
+
+// pageFunc fetches the page of a list method that starts at cursor.
+type pageFunc[T any] func(ctx context.Context, cursor string) (items []*T, nextCursor string, err error)
+
+// listAll fetches every page of a list method. It returns the items received
+// before an error along with the error, which names the list.
+//
+// It stands in for the SDK's paginating iterators (ClientSession.Tools and
+// friends), which follow whatever cursor the server returns. Against a server
+// that repeats a cursor they keep requesting until the per-server budget runs
+// out. On a 2026-07-28 session, a repeated page with a positive ttlMs is
+// served from the session's list cache instead, with no request and no ctx
+// check, so the loop never ends.
+func listAll[T any](ctx context.Context, list string, fetch pageFunc[T]) ([]*T, error) {
+	var all []*T
+	seen := make(map[string]bool)
+	cursor := ""
+	for {
+		items, next, err := fetch(ctx, cursor)
+		if err != nil {
+			return all, fmt.Errorf("listing %s: %w", list, err)
+		}
+		all = append(all, items...)
+		if next == "" {
+			return all, nil
+		}
+		if seen[next] {
+			return all, fmt.Errorf("listing %s: %w %q", list, errRepeatedCursor, next)
+		}
+		seen[next] = true
+		cursor = next
+	}
+}
+
 // analyzeTools lists and analyzes all tools from the server.
-// Returns the per-tool stats and the accumulated totals.
-// Uses the SDK's paginating iterator to ensure all tools are retrieved.
+// Returns the per-tool stats and the accumulated totals. A listing error is
+// logged, and the tools listed before it are still counted.
 // Callers should check server capabilities before calling this function.
 //
 // Note: some variations of mcp.json format have the concept of allowed/denied
@@ -287,12 +328,19 @@ func analyzeClient(ctx context.Context, client *mcpclient.Client, counter *analy
 func analyzeTools(ctx context.Context, client *mcpclient.Client, counter *analyzer.TokenCounter) ([]analyzer.ToolTokens, analyzer.ToolTokens) {
 	total := analyzer.ToolTokens{Name: tableLabelTotal}
 
-	var stats []analyzer.ToolTokens
-	for tool, err := range client.Tools(ctx, nil) {
+	tools, listErr := listAll(ctx, "tools", func(ctx context.Context, cursor string) ([]*mcp.Tool, string, error) {
+		res, err := client.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to list tools for %s: %v\n", client.Name, err)
-			break
+			return nil, "", err
 		}
+		return res.Tools, res.NextCursor, nil
+	})
+	if listErr != nil {
+		logListError(client.Name, listErr)
+	}
+
+	var stats []analyzer.ToolTokens
+	for _, tool := range tools {
 		toolStats, err := counter.AnalyzeTool(tool)
 		if err != nil {
 			logAnalysisError("tool", tool.Name, err)
@@ -306,17 +354,24 @@ func analyzeTools(ctx context.Context, client *mcpclient.Client, counter *analyz
 }
 
 // analyzePrompts lists and analyzes all prompts from the server.
-// Uses the SDK's paginating iterator to ensure all prompts are retrieved.
+// Like analyzeTools, it counts what was listed before a listing error.
 // Callers should check server capabilities before calling this function.
 func analyzePrompts(ctx context.Context, client *mcpclient.Client, counter *analyzer.TokenCounter) ([]analyzer.PromptTokens, analyzer.PromptTokens) {
 	total := analyzer.PromptTokens{Name: tableLabelTotal}
 
-	var stats []analyzer.PromptTokens
-	for prompt, err := range client.Prompts(ctx, nil) {
+	prompts, listErr := listAll(ctx, "prompts", func(ctx context.Context, cursor string) ([]*mcp.Prompt, string, error) {
+		res, err := client.ListPrompts(ctx, &mcp.ListPromptsParams{Cursor: cursor})
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to list prompts for %s: %v\n", client.Name, err)
-			break
+			return nil, "", err
 		}
+		return res.Prompts, res.NextCursor, nil
+	})
+	if listErr != nil {
+		logListError(client.Name, listErr)
+	}
+
+	var stats []analyzer.PromptTokens
+	for _, prompt := range prompts {
 		promptStats, err := counter.AnalyzePrompt(prompt)
 		if err != nil {
 			logAnalysisError("prompt", prompt.Name, err)
@@ -330,17 +385,35 @@ func analyzePrompts(ctx context.Context, client *mcpclient.Client, counter *anal
 }
 
 // analyzeResources lists and analyzes all resources and resource templates from the server.
-// Uses the SDK's paginating iterators to ensure all items are retrieved.
+// Like analyzeTools, it counts what was listed before a listing error, and
+// a failed resources list does not stop the templates list.
 // Callers should check server capabilities before calling this function.
 func analyzeResources(ctx context.Context, client *mcpclient.Client, counter *analyzer.TokenCounter) ([]analyzer.ResourceTokens, analyzer.ResourceTokens) {
 	total := analyzer.ResourceTokens{Name: tableLabelTotal}
 
-	var stats []analyzer.ResourceTokens
-	for resource, err := range client.Resources(ctx, nil) {
+	resources, resourcesErr := listAll(ctx, "resources", func(ctx context.Context, cursor string) ([]*mcp.Resource, string, error) {
+		res, err := client.ListResources(ctx, &mcp.ListResourcesParams{Cursor: cursor})
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to list resources for %s: %v\n", client.Name, err)
-			break
+			return nil, "", err
 		}
+		return res.Resources, res.NextCursor, nil
+	})
+	if resourcesErr != nil {
+		logListError(client.Name, resourcesErr)
+	}
+	templates, templatesErr := listAll(ctx, "resource templates", func(ctx context.Context, cursor string) ([]*mcp.ResourceTemplate, string, error) {
+		res, err := client.ListResourceTemplates(ctx, &mcp.ListResourceTemplatesParams{Cursor: cursor})
+		if err != nil {
+			return nil, "", err
+		}
+		return res.ResourceTemplates, res.NextCursor, nil
+	})
+	if templatesErr != nil {
+		logListError(client.Name, templatesErr)
+	}
+
+	var stats []analyzer.ResourceTokens
+	for _, resource := range resources {
 		resourceStats, err := counter.AnalyzeResource(resource)
 		if err != nil {
 			logAnalysisError("resource", resource.Name, err)
@@ -350,11 +423,7 @@ func analyzeResources(ctx context.Context, client *mcpclient.Client, counter *an
 		total.Add(resourceStats)
 	}
 
-	for template, err := range client.ResourceTemplates(ctx, nil) {
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to list resource templates for %s: %v\n", client.Name, err)
-			break
-		}
+	for _, template := range templates {
 		templateStats, err := counter.AnalyzeResourceTemplate(template)
 		if err != nil {
 			logAnalysisError("resource template", template.Name, err)

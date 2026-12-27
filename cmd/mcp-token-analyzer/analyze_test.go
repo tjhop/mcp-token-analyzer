@@ -87,16 +87,41 @@ func addFixturePromptAndResources(s *mcp.Server) {
 	}, readNothing)
 }
 
-// TestAnalyzeServer_StatelessHTTP drives the full analysis pipeline against a
-// real SDK server in stateless streamable HTTP mode, which go-sdk servers
-// require to serve protocol 2026-07-28. Handshake and transport behavior are
-// covered by the SDK's own tests; this covers what analyzeServer and
-// analyzeClient do with the session.
-func TestAnalyzeServer_StatelessHTTP(t *testing.T) {
+func newFixtureServer() *mcp.Server {
+	return mcp.NewServer(
+		&mcp.Implementation{Name: fixtureServerName, Version: "v0.0.1"},
+		&mcp.ServerOptions{Instructions: fixtureInstructions},
+	)
+}
+
+// serveStateless serves s over stateless streamable HTTP, which go-sdk
+// servers require to serve protocol 2026-07-28, until the test ends.
+func serveStateless(t *testing.T, s *mcp.Server) *config.ServerConfig {
+	t.Helper()
+	handler := mcp.NewStreamableHTTPHandler(
+		func(*http.Request) *mcp.Server { return s },
+		&mcp.StreamableHTTPOptions{Stateless: true},
+	)
+	ts := httptest.NewServer(handler)
+	t.Cleanup(ts.Close)
+	return &config.ServerConfig{Type: config.TransportHTTP, URL: ts.URL}
+}
+
+func newTestCounter(t *testing.T) *analyzer.TokenCounter {
+	t.Helper()
 	counter, err := analyzer.NewTokenCounter("gpt-4")
 	if err != nil {
 		t.Fatalf("failed to create counter: %v", err)
 	}
+	return counter
+}
+
+// TestAnalyzeServer_StatelessHTTP drives the full analysis pipeline against a
+// real SDK server in stateless streamable HTTP mode. Handshake and transport
+// behavior are covered by the SDK's own tests; this covers what analyzeServer
+// and analyzeClient do with the session.
+func TestAnalyzeServer_StatelessHTTP(t *testing.T) {
+	counter := newTestCounter(t)
 
 	tests := []struct {
 		name           string
@@ -127,27 +152,17 @@ func TestAnalyzeServer_StatelessHTTP(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := mcp.NewServer(
-				&mcp.Implementation{Name: fixtureServerName, Version: "v0.0.1"},
-				&mcp.ServerOptions{Instructions: fixtureInstructions},
-			)
+			s := newFixtureServer()
 			tt.register(s)
 			rec := &methodRecorder{}
 			s.AddReceivingMiddleware(rec.middleware)
-
-			handler := mcp.NewStreamableHTTPHandler(
-				func(*http.Request) *mcp.Server { return s },
-				&mcp.StreamableHTTPOptions{Stateless: true},
-			)
-			ts := httptest.NewServer(handler)
-			t.Cleanup(ts.Close)
+			srv := serveStateless(t, s)
 
 			// Bounded so a hung connect or teardown fails the test instead of
 			// stalling the suite.
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 
-			srv := &config.ServerConfig{Type: config.TransportHTTP, URL: ts.URL}
 			result := analyzeServer(ctx, tt.configuredName, srv, "", counter)
 			if result.Error != nil {
 				t.Fatalf("analyzeServer returned error: %v", result.Error)
@@ -203,6 +218,71 @@ func TestAnalyzeServer_StatelessHTTP(t *testing.T) {
 	}
 }
 
+// TestAnalyzeServer_RepeatedCursor checks that a prompts/list whose second
+// page points back at itself fails fast. With a positive ttlMs the SDK serves
+// the repeated page from its cache, which no deadline interrupts, so the
+// analysis runs in a goroutine to turn a regression into a failure instead of
+// a hang.
+func TestAnalyzeServer_RepeatedCursor(t *testing.T) {
+	const loopCursor = "loop"
+
+	tests := []struct {
+		name        string
+		ttlMs       int
+		loopPage    []*mcp.Prompt
+		wantPrompts int
+	}{
+		{name: "uncached_page", ttlMs: 0, loopPage: []*mcp.Prompt{{Name: "looped"}}, wantPrompts: 2},
+		{name: "cached_page", ttlMs: 60_000, loopPage: []*mcp.Prompt{{Name: "looped"}}, wantPrompts: 2},
+		{name: "cached_empty_page", ttlMs: 60_000, wantPrompts: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newFixtureServer()
+			addFixturePromptAndResources(s)
+			s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+				return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+					if method != "prompts/list" {
+						return next(ctx, method, req)
+					}
+					if req.GetParams().(*mcp.ListPromptsParams).Cursor == loopCursor {
+						return &mcp.ListPromptsResult{
+							Prompts:    tt.loopPage,
+							NextCursor: loopCursor,
+							Cacheable:  mcp.Cacheable{TTLMs: tt.ttlMs},
+						}, nil
+					}
+					res, err := next(ctx, method, req)
+					if err == nil {
+						res.(*mcp.ListPromptsResult).NextCursor = loopCursor
+					}
+					return res, err
+				}
+			})
+			srv := serveStateless(t, s)
+			counter := newTestCounter(t)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+
+			done := make(chan *ServerResult, 1)
+			go func() { done <- analyzeServer(ctx, "looping", srv, "", counter) }()
+
+			var result *ServerResult
+			select {
+			case result = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("analyzeServer did not return; the repeated cursor was followed")
+			}
+
+			if len(result.PromptStats) != tt.wantPrompts {
+				t.Errorf("got %d prompt stats, want %d (each page counted once)", len(result.PromptStats), tt.wantPrompts)
+			}
+		})
+	}
+}
+
 func TestAnalyzeServer_Timeout(t *testing.T) {
 	orig := serverAnalysisTimeout
 	serverAnalysisTimeout = 500 * time.Millisecond
@@ -231,10 +311,7 @@ func TestAnalyzeServer_Timeout(t *testing.T) {
 		ts.Close()
 	})
 
-	counter, err := analyzer.NewTokenCounter("gpt-4")
-	if err != nil {
-		t.Fatalf("NewTokenCounter: %v", err)
-	}
+	counter := newTestCounter(t)
 
 	start := time.Now()
 	srv := &config.ServerConfig{Type: config.TransportHTTP, URL: ts.URL}
