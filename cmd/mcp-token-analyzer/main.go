@@ -118,6 +118,16 @@ func run(ctx context.Context) error {
 		return err
 	}
 
+	// Applied before validation, so that an invalid or unsupported entry for
+	// another server doesn't get in the way.
+	if *flagServer != "" {
+		srv, ok := cfg.MergedServers()[*flagServer]
+		if !ok {
+			return fmt.Errorf("server %q not found in config", *flagServer)
+		}
+		cfg = &config.Config{MCPServers: map[string]*config.ServerConfig{*flagServer: srv}}
+	}
+
 	// Unified processing pipeline for both ad-hoc and file-based configs
 	cfg.InferDefaults()
 	if err := cfg.Validate(); err != nil {
@@ -181,15 +191,6 @@ func buildConfigFromFlags() (*config.Config, error) {
 // This is the unified analysis path for both ad-hoc and file-based configs.
 func runAnalysis(ctx context.Context, cfg *config.Config, configDir string, counter *analyzer.TokenCounter) error {
 	servers := cfg.MergedServers()
-
-	// Filter to single server if specified
-	if *flagServer != "" {
-		srv, ok := servers[*flagServer]
-		if !ok {
-			return fmt.Errorf("server %q not found in config", *flagServer)
-		}
-		servers = map[string]*config.ServerConfig{*flagServer: srv}
-	}
 
 	if len(servers) == 0 {
 		return errors.New("no servers to analyze")

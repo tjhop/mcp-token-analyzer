@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -453,6 +454,42 @@ func TestAnalyzeServer_NullEntries(t *testing.T) {
 		want := fmt.Sprintf("%s returned 1 null %s", fixtureServerName, list)
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks %q", want)
+		}
+	}
+}
+
+// TestRun_ServerFlag checks that --server analyzes only the named server, and
+// that an unsupported entry elsewhere in the config doesn't stop it.
+func TestRun_ServerFlag(t *testing.T) {
+	srv := serveStateless(t, newFixtureServer())
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	data := fmt.Sprintf(`{"mcpServers": {
+		"good": {"url": %q},
+		"legacy": {"type": "sse", "url": "http://127.0.0.1:1/sse"}
+	}}`, srv.URL)
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setVar(t, flagTokenizerModel, "gpt-4")
+	setVar(t, flagConfigFile, path)
+
+	for server, wantErr := range map[string]string{
+		"good":    "",
+		"legacy":  "unknown transport type",
+		"missing": "not found in config",
+		"":        "unknown transport type", // without --server, every entry counts
+	} {
+		setVar(t, flagServer, server)
+		var err error
+		out := captureOutput(t, &os.Stdout, func() { err = run(t.Context()) })
+		if wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), wantErr) {
+				t.Errorf("--server %q: err = %v, want one containing %q", server, err, wantErr)
+			}
+			continue
+		}
+		if err != nil || !strings.Contains(out, "good") || strings.Contains(out, "legacy") {
+			t.Errorf("--server %q: err = %v, output:\n%s", server, err, out)
 		}
 	}
 }
