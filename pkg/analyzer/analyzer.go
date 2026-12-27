@@ -26,16 +26,6 @@ type ToolTokens struct {
 	TotalTokens        int
 }
 
-// Add accumulates all numeric fields from other into the receiver.
-func (t *ToolTokens) Add(other ToolTokens) {
-	t.NameTokens += other.NameTokens
-	t.DescTokens += other.DescTokens
-	t.SchemaTokens += other.SchemaTokens
-	t.OutputSchemaTokens += other.OutputSchemaTokens
-	t.AnnotationsTokens += other.AnnotationsTokens
-	t.TotalTokens += other.TotalTokens
-}
-
 // PromptTokens holds token count information for an MCP prompt definition.
 type PromptTokens struct {
 	Name        string
@@ -45,14 +35,6 @@ type PromptTokens struct {
 	TotalTokens int
 }
 
-// Add accumulates all numeric fields from other into the receiver.
-func (p *PromptTokens) Add(other PromptTokens) {
-	p.NameTokens += other.NameTokens
-	p.DescTokens += other.DescTokens
-	p.ArgsTokens += other.ArgsTokens
-	p.TotalTokens += other.TotalTokens
-}
-
 // ResourceTokens holds token count information for an MCP resource or resource template.
 type ResourceTokens struct {
 	Name        string
@@ -60,14 +42,6 @@ type ResourceTokens struct {
 	URITokens   int
 	DescTokens  int
 	TotalTokens int
-}
-
-// Add accumulates all numeric fields from other into the receiver.
-func (r *ResourceTokens) Add(other ResourceTokens) {
-	r.NameTokens += other.NameTokens
-	r.URITokens += other.URITokens
-	r.DescTokens += other.DescTokens
-	r.TotalTokens += other.TotalTokens
 }
 
 // TokenCounter wraps tiktoken to provide thread-safe token counting for MCP artifacts.

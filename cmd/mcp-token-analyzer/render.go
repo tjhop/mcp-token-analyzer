@@ -55,16 +55,16 @@ func renderSummary(results []*ServerResult) {
 		summaryTable.AddRow(
 			r.Name,
 			printer.Sprintf("%d", r.InstructionTokens),
-			printer.Sprintf("%d", r.TotalToolTokens.TotalTokens),
-			printer.Sprintf("%d", r.TotalPromptTokens.TotalTokens),
-			printer.Sprintf("%d", r.TotalResourceTokens.TotalTokens),
+			printer.Sprintf("%d", r.ToolTokens),
+			printer.Sprintf("%d", r.PromptTokens),
+			printer.Sprintf("%d", r.ResourceTokens),
 			printer.Sprintf("%d", total),
 		)
 
 		totalInstructionTokens += r.InstructionTokens
-		totalTools += r.TotalToolTokens.TotalTokens
-		totalPrompts += r.TotalPromptTokens.TotalTokens
-		totalResources += r.TotalResourceTokens.TotalTokens
+		totalTools += r.ToolTokens
+		totalPrompts += r.PromptTokens
+		totalResources += r.ResourceTokens
 		grandTotal += total
 	}
 

@@ -58,11 +58,11 @@ type ServerResult struct {
 	Name string
 	// Error is set when the counts are missing or incomplete. Stats
 	// gathered before a list failed are kept.
-	Error               error
-	InstructionTokens   int
-	TotalToolTokens     analyzer.ToolTokens
-	TotalPromptTokens   analyzer.PromptTokens
-	TotalResourceTokens analyzer.ResourceTokens
+	Error             error
+	InstructionTokens int
+	ToolTokens        int
+	PromptTokens      int
+	ResourceTokens    int
 
 	// Per-component stats for --detail mode
 	ToolStats     []analyzer.ToolTokens
@@ -72,7 +72,7 @@ type ServerResult struct {
 
 // TotalTokens returns the grand total of all tokens for this server.
 func (r *ServerResult) TotalTokens() int {
-	return r.InstructionTokens + r.TotalToolTokens.TotalTokens + r.TotalPromptTokens.TotalTokens + r.TotalResourceTokens.TotalTokens
+	return r.InstructionTokens + r.ToolTokens + r.PromptTokens + r.ResourceTokens
 }
 
 // logAnalysisError prints an error message for a failed component analysis.
@@ -262,13 +262,13 @@ func analyzeClient(ctx context.Context, client *mcpclient.Client, server string,
 	caps := initResp.Capabilities
 	var toolsErr, promptsErr, resourcesErr error
 	if caps != nil && caps.Tools != nil {
-		result.ToolStats, result.TotalToolTokens, toolsErr = analyzeTools(ctx, client, server, counter)
+		result.ToolStats, result.ToolTokens, toolsErr = analyzeTools(ctx, client, server, counter)
 	}
 	if caps != nil && caps.Prompts != nil {
-		result.PromptStats, result.TotalPromptTokens, promptsErr = analyzePrompts(ctx, client, server, counter)
+		result.PromptStats, result.PromptTokens, promptsErr = analyzePrompts(ctx, client, server, counter)
 	}
 	if caps != nil && caps.Resources != nil {
-		result.ResourceStats, result.TotalResourceTokens, resourcesErr = analyzeResources(ctx, client, server, counter)
+		result.ResourceStats, result.ResourceTokens, resourcesErr = analyzeResources(ctx, client, server, counter)
 	}
 
 	// Counts behind a failed list are short, so the server fails as if it
@@ -341,16 +341,14 @@ func withoutNulls[T any](server, list string, items []*T) []*T {
 }
 
 // analyzeTools lists and analyzes all tools from the server.
-// Returns the per-tool stats, the accumulated totals, and any listing error;
+// Returns the per-tool stats, their total tokens, and any listing error;
 // stats for the tools listed before the error are kept.
 // Callers should check server capabilities before calling this function.
 //
 // Note: some variations of mcp.json format have the concept of allowed/denied
 // tools. If/when that is standardized, this project may support it. For now,
 // we always attempt to load and analyze all tools.
-func analyzeTools(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) ([]analyzer.ToolTokens, analyzer.ToolTokens, error) {
-	total := analyzer.ToolTokens{Name: tableLabelTotal}
-
+func analyzeTools(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) (stats []analyzer.ToolTokens, total int, err error) {
 	tools, listErr := listAll(ctx, server, "tools", func(ctx context.Context, cursor string) ([]*mcp.Tool, string, error) {
 		res, err := client.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
 		if err != nil {
@@ -360,7 +358,6 @@ func analyzeTools(ctx context.Context, client *mcpclient.Client, server string, 
 	})
 	tools = withoutNulls(server, "tools", tools)
 
-	var stats []analyzer.ToolTokens
 	for _, tool := range tools {
 		toolStats, err := counter.AnalyzeTool(tool)
 		if err != nil {
@@ -368,7 +365,7 @@ func analyzeTools(ctx context.Context, client *mcpclient.Client, server string, 
 			continue
 		}
 		stats = append(stats, toolStats)
-		total.Add(toolStats)
+		total += toolStats.TotalTokens
 	}
 
 	return stats, total, listErr
@@ -377,9 +374,7 @@ func analyzeTools(ctx context.Context, client *mcpclient.Client, server string, 
 // analyzePrompts lists and analyzes all prompts from the server.
 // Like analyzeTools, it keeps the stats gathered before a listing error.
 // Callers should check server capabilities before calling this function.
-func analyzePrompts(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) ([]analyzer.PromptTokens, analyzer.PromptTokens, error) {
-	total := analyzer.PromptTokens{Name: tableLabelTotal}
-
+func analyzePrompts(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) (stats []analyzer.PromptTokens, total int, err error) {
 	prompts, listErr := listAll(ctx, server, "prompts", func(ctx context.Context, cursor string) ([]*mcp.Prompt, string, error) {
 		res, err := client.ListPrompts(ctx, &mcp.ListPromptsParams{Cursor: cursor})
 		if err != nil {
@@ -389,7 +384,6 @@ func analyzePrompts(ctx context.Context, client *mcpclient.Client, server string
 	})
 	prompts = withoutNulls(server, "prompts", prompts)
 
-	var stats []analyzer.PromptTokens
 	for _, prompt := range prompts {
 		promptStats, err := counter.AnalyzePrompt(prompt)
 		if err != nil {
@@ -397,7 +391,7 @@ func analyzePrompts(ctx context.Context, client *mcpclient.Client, server string
 			continue
 		}
 		stats = append(stats, promptStats)
-		total.Add(promptStats)
+		total += promptStats.TotalTokens
 	}
 
 	return stats, total, listErr
@@ -407,9 +401,7 @@ func analyzePrompts(ctx context.Context, client *mcpclient.Client, server string
 // Like analyzeTools, it keeps the stats gathered before a listing error, and
 // a failed resources list does not stop the templates list.
 // Callers should check server capabilities before calling this function.
-func analyzeResources(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) ([]analyzer.ResourceTokens, analyzer.ResourceTokens, error) {
-	total := analyzer.ResourceTokens{Name: tableLabelTotal}
-
+func analyzeResources(ctx context.Context, client *mcpclient.Client, server string, counter *analyzer.TokenCounter) (stats []analyzer.ResourceTokens, total int, err error) {
 	resources, resourcesErr := listAll(ctx, server, "resources", func(ctx context.Context, cursor string) ([]*mcp.Resource, string, error) {
 		res, err := client.ListResources(ctx, &mcp.ListResourcesParams{Cursor: cursor})
 		if err != nil {
@@ -427,7 +419,6 @@ func analyzeResources(ctx context.Context, client *mcpclient.Client, server stri
 	resources = withoutNulls(server, "resources", resources)
 	templates = withoutNulls(server, "resource templates", templates)
 
-	var stats []analyzer.ResourceTokens
 	for _, resource := range resources {
 		resourceStats, err := counter.AnalyzeResource(resource)
 		if err != nil {
@@ -435,7 +426,7 @@ func analyzeResources(ctx context.Context, client *mcpclient.Client, server stri
 			continue
 		}
 		stats = append(stats, resourceStats)
-		total.Add(resourceStats)
+		total += resourceStats.TotalTokens
 	}
 
 	for _, template := range templates {
@@ -445,7 +436,7 @@ func analyzeResources(ctx context.Context, client *mcpclient.Client, server stri
 			continue
 		}
 		stats = append(stats, templateStats)
-		total.Add(templateStats)
+		total += templateStats.TotalTokens
 	}
 
 	return stats, total, errors.Join(resourcesErr, templatesErr)

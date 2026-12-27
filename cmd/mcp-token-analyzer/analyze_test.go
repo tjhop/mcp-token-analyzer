@@ -184,9 +184,9 @@ func TestAnalyzeServer(t *testing.T) {
 			got, want int
 		}{
 			{"instruction", result.InstructionTokens, counter.CountTokens(fixtureInstructions)},
-			{"tool", result.TotalToolTokens.TotalTokens, tools},
-			{"prompt", result.TotalPromptTokens.TotalTokens, prompts},
-			{"resource", result.TotalResourceTokens.TotalTokens, resources},
+			{"tool", result.ToolTokens, tools},
+			{"prompt", result.PromptTokens, prompts},
+			{"resource", result.ResourceTokens, resources},
 		} {
 			if total.got != total.want {
 				t.Errorf("%s tokens = %d, want %d", total.name, total.got, total.want)
