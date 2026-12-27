@@ -225,6 +225,28 @@ func TestAnalyzeServer(t *testing.T) {
 	})
 }
 
+// TestAnalyzeServer_NoCapabilities checks that a server that leaves out the
+// required capabilities field counts as having no components.
+func TestAnalyzeServer_NoCapabilities(t *testing.T) {
+	s := newFixtureServer()
+	addFixtureTools(s)
+	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := next(ctx, method, req)
+			if r, ok := res.(*mcp.DiscoverResult); ok {
+				r.Capabilities = nil
+			}
+			return res, err
+		}
+	})
+
+	result, _ := analyze(t, "bare", serveStateless(t, s))
+	if result.Error != nil || result.InstructionTokens == 0 {
+		t.Errorf("err = %v, %d instruction tokens; want only the instructions counted", result.Error, result.InstructionTokens)
+	}
+	assertStats(t, result, 0, 0, 0)
+}
+
 // TestAnalyzeServer_ListFailure checks that a list failing part-way fails the
 // server, keeps what was counted before the failure, and does not stop the
 // lists after it.
@@ -405,6 +427,49 @@ func TestRunAnalysis(t *testing.T) {
 	// would double this.
 	if want := fmt.Sprintf("%d / %d (100.0%%)", limit, limit); !strings.Contains(out, want) {
 		t.Errorf("want the failed server left out of the totals (%s):\n%s", want, out)
+	}
+}
+
+// TestRunAnalysis_Detail checks when the detail tables are shown, and that
+// servers are listed by name.
+func TestRunAnalysis_Detail(t *testing.T) {
+	s := newFixtureServer()
+	addFixtureTools(s)
+	srv := serveStateless(t, s)
+	counter := newTestCounter(t)
+
+	for _, tt := range []struct {
+		servers []string
+		detail  bool
+		want    bool
+	}{
+		{servers: []string{"one"}, want: true},
+		{servers: []string{"one", "three", "two"}, want: false},
+		{servers: []string{"one", "three", "two"}, detail: true, want: true},
+	} {
+		setVar(t, flagDetail, tt.detail)
+		cfg := &config.Config{MCPServers: map[string]*config.ServerConfig{}}
+		for _, name := range tt.servers {
+			cfg.MCPServers[name] = srv
+		}
+
+		var err error
+		out := captureOutput(t, &os.Stdout, func() { err = runAnalysis(t.Context(), cfg, "", counter) })
+		if err != nil {
+			t.Fatalf("runAnalysis: %v", err)
+		}
+		if got := strings.Contains(out, "Tool Analysis"); got != tt.want {
+			t.Errorf("%d servers, --detail=%t: detail tables shown = %t, want %t", len(tt.servers), tt.detail, got, tt.want)
+		}
+
+		_, summary, _ := strings.Cut(out, "Token Analysis Summary")
+		var names []string
+		for _, row := range tableRows(summary) {
+			names = append(names, strings.Fields(row)[0])
+		}
+		if want := slices.Concat([]string{"MCP"}, tt.servers, []string{"TOTAL"}); !slices.Equal(names, want) {
+			t.Errorf("summary rows = %q, want %q", names, want)
+		}
 	}
 }
 
