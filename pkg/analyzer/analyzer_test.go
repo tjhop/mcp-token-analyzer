@@ -390,6 +390,22 @@ func TestResourceTokens_Add(t *testing.T) {
 	}
 }
 
+func TestNewTokenCounter_EncodingName(t *testing.T) {
+	// The two encodings count this text differently.
+	const text = "监控指标查询"
+	counts := make(map[string]int)
+	for _, name := range []string{"o200k_base", "gpt-4o", "gpt-4"} {
+		counter, err := NewTokenCounter(name)
+		if err != nil {
+			t.Fatalf("NewTokenCounter(%q): %v", name, err)
+		}
+		counts[name] = counter.CountTokens(text)
+	}
+	if counts["o200k_base"] != counts["gpt-4o"] || counts["o200k_base"] == counts["gpt-4"] {
+		t.Errorf("counts = %v, want o200k_base to match gpt-4o and not gpt-4", counts)
+	}
+}
+
 func TestNewTokenCounter_InvalidModel(t *testing.T) {
 	// Test that an invalid model name returns an error
 	_, err := NewTokenCounter("invalid-model-name-that-does-not-exist")

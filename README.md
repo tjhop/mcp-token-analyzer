@@ -288,8 +288,8 @@ Flags:
   -t, --mcp.transport=stdio      Transport to use (stdio, http, streamable-http)
   -c, --mcp.command=MCP.COMMAND  Command to run (for stdio transport)
   -u, --mcp.url=MCP.URL          URL to connect to (for http transport)
-  -m, --tokenizer.model="gpt-4"  Tokenizer model to use (e.g. gpt-4,
-                                 gpt-3.5-turbo)
+  -m, --tokenizer.model="gpt-4"  Tokenizer model or encoding to use (e.g. gpt-4,
+                                 o200k_base)
   -f, --config=CONFIG            Path to mcp.json config file
   -s, --server=SERVER            Analyze only this named server from config
       --[no-]detail              Show detailed per-server tables

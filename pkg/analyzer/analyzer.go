@@ -83,18 +83,23 @@ type TokenCounter struct {
 	enc *tiktoken.Tiktoken
 }
 
-// NewTokenCounter creates a TokenCounter using the encoding for the specified model.
-// If model is empty, it uses defaultTokenEncoding.
+// NewTokenCounter creates a TokenCounter for a model name (e.g. gpt-4o) or an
+// encoding name (e.g. o200k_base). If model is empty, it uses
+// defaultTokenEncoding.
 func NewTokenCounter(model string) (*TokenCounter, error) {
 	var (
 		encoder *tiktoken.Tiktoken
 		err     error
 	)
 
-	if model != "" {
-		encoder, err = tiktoken.EncodingForModel(model)
-	} else {
+	switch model {
+	case "":
 		encoder, err = tiktoken.GetEncoding(defaultTokenEncoding)
+	case tiktoken.MODEL_O200K_BASE, tiktoken.MODEL_CL100K_BASE, tiktoken.MODEL_P50K_BASE,
+		tiktoken.MODEL_P50K_EDIT, tiktoken.MODEL_R50K_BASE:
+		encoder, err = tiktoken.GetEncoding(model)
+	default:
+		encoder, err = tiktoken.EncodingForModel(model)
 	}
 
 	if err != nil {

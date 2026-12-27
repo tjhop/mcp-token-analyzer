@@ -42,7 +42,7 @@ var (
 	flagMCPTransport   = kingpin.Flag("mcp.transport", "Transport to use (stdio, http, streamable-http)").Short('t').Default("stdio").Enum(supportedMCPTransports...)
 	flagMCPCommand     = kingpin.Flag("mcp.command", "Command to run (for stdio transport)").Short('c').String()
 	flagMCPURL         = kingpin.Flag("mcp.url", "URL to connect to (for http transport)").Short('u').String()
-	flagTokenizerModel = kingpin.Flag("tokenizer.model", "Tokenizer model to use (e.g. gpt-4, gpt-3.5-turbo)").Short('m').Default("gpt-4").String()
+	flagTokenizerModel = kingpin.Flag("tokenizer.model", "Tokenizer model or encoding to use (e.g. gpt-4, o200k_base)").Short('m').Default("gpt-4").String()
 	// TODO (@tjhop): add `--tokenizer.list` flag to list available tokenizers/models and exit.
 
 	// Flags for working with mcp.json config files.
