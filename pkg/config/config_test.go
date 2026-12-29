@@ -251,6 +251,7 @@ func TestMergeServerEnv(t *testing.T) {
 		{name: "next_to_config", configDir: dir, envFile: ".env"},
 		{name: "below_config_dir", configDir: dir, envFile: "sub/app.env"},
 		{name: "config_in_working_dir", configDir: ".", envFile: ".env"},
+		{name: "back_into_config_dir", configDir: ".", envFile: "../" + filepath.Base(dir) + "/.env"},
 		{name: "absolute", configDir: "/elsewhere", envFile: filepath.Join(dir, ".env")},
 		// These point at files that exist, so only the guard can reject them.
 		{name: "above_config_dir", configDir: filepath.Join(dir, "sub"), envFile: "../.env", wantErr: outside},

@@ -276,10 +276,16 @@ func MergeServerEnv(srv *ServerConfig, configDir string) (map[string]string, err
 	if srv.EnvFile != "" {
 		envPath := srv.EnvFile
 		if !filepath.IsAbs(envPath) {
-			if !filepath.IsLocal(envPath) {
-				return nil, fmt.Errorf("envFile %q is outside the config directory %q", srv.EnvFile, configDir)
+			// Only absolute paths show whether a path such as "../conf/.env"
+			// leads back into the config directory.
+			dir, err := filepath.Abs(configDir)
+			if err != nil {
+				return nil, fmt.Errorf("failed to resolve config directory %q: %w", configDir, err)
 			}
-			envPath = filepath.Join(configDir, envPath)
+			envPath = filepath.Join(dir, envPath)
+			if rel, err := filepath.Rel(dir, envPath); err != nil || !filepath.IsLocal(rel) {
+				return nil, fmt.Errorf("envFile %q resolves to %q, which is outside the config directory %q", srv.EnvFile, envPath, dir)
+			}
 		}
 
 		fileVars, err := loadEnvFile(envPath)
