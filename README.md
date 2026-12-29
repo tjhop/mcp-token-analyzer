@@ -124,7 +124,7 @@ Token Analysis Summary
   - Detail tables showing per-component token breakdowns (always shown for single-server, opt-in via `--detail` for multi-server)
   - Context window percentage calculation via `--limit`
   - A server that fails to connect, or whose tool, prompt or resource list fails part-way, shows as `ERROR` in the summary with the reason, is left out of the totals, and makes the run exit non-zero. Detail tables still show what was counted before the failure.
-  - Lists a server doesn't implement and `null` list entries are skipped with a warning on stderr
+  - A list the server answers with "method not found", and `null` entries in a list, are skipped with a warning on stderr
 
 ## Installation and Usage
 
