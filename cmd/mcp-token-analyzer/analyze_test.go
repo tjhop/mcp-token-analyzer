@@ -259,8 +259,12 @@ func TestAnalyzeServer_ListFailure(t *testing.T) {
 	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			switch method {
-			case "resources/list", "resources/templates/list":
+			case "resources/templates/list":
 				return nil, errBackend
+			case "resources/list":
+				if req.GetParams().(*mcp.ListResourcesParams).Cursor != "" {
+					return nil, errBackend
+				}
 			case "tools/list":
 				if req.GetParams().(*mcp.ListToolsParams).Cursor != "" {
 					return nil, errBackend
@@ -279,7 +283,7 @@ func TestAnalyzeServer_ListFailure(t *testing.T) {
 			t.Errorf("error %q does not mention %q", result.Error, want)
 		}
 	}
-	assertStats(t, result, 1, 2, 0) // the first page of tools, and both prompts
+	assertStats(t, result, 1, 2, 1) // the first page of tools and resources, and both prompts
 }
 
 // TestAnalyzeServer_UnimplementedList checks that a list the server answers
@@ -458,6 +462,9 @@ func TestRunAnalysis_Detail(t *testing.T) {
 		if err != nil {
 			t.Fatalf("runAnalysis: %v", err)
 		}
+		if strings.Contains(out, "Context Usage") {
+			t.Errorf("context usage shown without --limit:\n%s", out)
+		}
 		if got := strings.Contains(out, "Tool Analysis"); got != tt.want {
 			t.Errorf("%d servers, --detail=%t: detail tables shown = %t, want %t", len(tt.servers), tt.detail, got, tt.want)
 		}
@@ -477,9 +484,13 @@ func TestRunAnalysis_Detail(t *testing.T) {
 // that an unsupported entry elsewhere in the config doesn't stop it.
 func TestRun_ServerFlag(t *testing.T) {
 	srv := serveStateless(t, newFixtureServer())
-	path := filepath.Join(t.TempDir(), "mcp.json")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mcp.json")
+	if err := os.WriteFile(filepath.Join(dir, "good.env"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	data := fmt.Sprintf(`{"mcpServers": {
-		"good": {"url": %q},
+		"good": {"url": %q, "envFile": "good.env"},
 		"legacy": {"type": "sse", "url": "http://127.0.0.1:1/sse"}
 	}}`, srv.URL)
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
@@ -515,7 +526,7 @@ func TestAnalyzeServer_Timeout(t *testing.T) {
 	setVar(t, &serverAnalysisTimeout, time.Nanosecond)
 
 	result, _ := analyze(t, "slow", serveStateless(t, newFixtureServer()))
-	if !errors.Is(result.Error, context.DeadlineExceeded) {
-		t.Errorf("Error = %v, want %v", result.Error, context.DeadlineExceeded)
+	if !errors.Is(result.Error, context.DeadlineExceeded) || result.Name != "slow" {
+		t.Errorf("%s: Error = %v, want slow: %v", result.Name, result.Error, context.DeadlineExceeded)
 	}
 }

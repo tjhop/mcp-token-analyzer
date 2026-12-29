@@ -273,11 +273,23 @@ func TestConnect_StdioCommandNotFound(t *testing.T) {
 	}
 }
 
-func TestConnect_EnvFileError(t *testing.T) {
+func TestConnect_EnvFile(t *testing.T) {
 	_, srv := fakeServer(t, modeModern)
-	srv.EnvFile = "missing.env"
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/server.env", []byte(fakeServerModeEnv+"="+modeModern), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The server only runs if the mode reaches it from the envFile.
+	delete(srv.Env, fakeServerModeEnv)
+	srv.EnvFile = "server.env"
+	session, err := Connect(context.Background(), srv, dir)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	session.Close()
 
-	if _, err := Connect(context.Background(), srv, t.TempDir()); err == nil || !strings.Contains(err.Error(), "missing.env") {
+	srv.EnvFile = "missing.env"
+	if _, err := Connect(context.Background(), srv, dir); err == nil || !strings.Contains(err.Error(), "missing.env") {
 		t.Errorf("err = %v, want one naming the missing envFile", err)
 	}
 }

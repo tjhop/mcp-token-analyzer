@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tjhop/mcp-token-analyzer/pkg/config"
 )
 
 func TestServerResult_TotalTokens(t *testing.T) {
@@ -40,11 +43,26 @@ func TestResolveServerName(t *testing.T) {
 	}
 }
 
-func TestBuildConfigFromFlags_BlankCommand(t *testing.T) {
-	setVar(t, flagMCPTransport, "stdio")
-	setVar(t, flagMCPCommand, " ")
-	if _, err := buildConfigFromFlags(); err == nil {
-		t.Error("expected an error for a blank --mcp.command")
+func TestBuildConfigFromFlags(t *testing.T) {
+	for _, tt := range []struct {
+		transport, command, url string
+		want                    *config.ServerConfig // nil if an error is expected
+	}{
+		{transport: "stdio", command: "npx -y srv", want: &config.ServerConfig{Command: "npx", Args: []string{"-y", "srv"}}},
+		{transport: "stdio", command: " "},
+		{transport: "http", url: "http://localhost/mcp", want: &config.ServerConfig{URL: "http://localhost/mcp"}},
+		{transport: "streamable-http", url: "http://localhost/mcp", want: &config.ServerConfig{URL: "http://localhost/mcp"}},
+		{transport: "http"},
+	} {
+		setVar(t, flagMCPTransport, tt.transport)
+		setVar(t, flagMCPCommand, tt.command)
+		setVar(t, flagMCPURL, tt.url)
+		cfg, err := buildConfigFromFlags()
+		if (err != nil) != (tt.want == nil) {
+			t.Errorf("%+v: err = %v", tt, err)
+		} else if err == nil && !reflect.DeepEqual(cfg.MCPServers[""], tt.want) {
+			t.Errorf("%+v: got %+v", tt, cfg.MCPServers[""])
+		}
 	}
 }
 

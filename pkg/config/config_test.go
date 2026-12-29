@@ -186,8 +186,9 @@ func TestWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	got := strings.Join(cfg.Warnings(), "\n")
-	if strings.Count(got, "secure-server") != 2 || !strings.Contains(got, "OAuth") || !strings.Contains(got, "TLS") {
+	warnings := cfg.Warnings()
+	got := strings.Join(warnings, "\n")
+	if len(warnings) != 2 || strings.Count(got, "secure-server") != 2 || !strings.Contains(got, "OAuth") || !strings.Contains(got, "TLS") {
 		t.Errorf("want one OAuth and one TLS warning for secure-server, got:\n%s", got)
 	}
 
@@ -248,7 +249,7 @@ func TestMergeServerEnv(t *testing.T) {
 		name, configDir, envFile string
 		wantErr                  string // empty if the file is loaded
 	}{
-		{name: "next_to_config", configDir: dir, envFile: ".env"},
+		{name: "next_to_config", configDir: filepath.Join(dir, "sub"), envFile: "app.env"},
 		{name: "below_config_dir", configDir: dir, envFile: "sub/app.env"},
 		{name: "config_in_working_dir", configDir: ".", envFile: ".env"},
 		{name: "back_into_config_dir", configDir: ".", envFile: "../" + filepath.Base(dir) + "/.env"},

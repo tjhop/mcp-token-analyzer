@@ -14,7 +14,7 @@ func TestTailWriter(t *testing.T) {
 		{"under_limit", []string{"starting\n", "fatal\n"}, "starting\nfatal"},
 		{"drops_oldest_and_partial_lines", []string{"line 1\n", "line 2\n", "line 3\n", "line 4\n"}, "...\nline 3\nline 4"},
 		{"one_write_over_limit", []string{"early\n", strings.Repeat("x", 40) + "\nfatal: boom\n"}, "...\nfatal: boom"},
-		{"single_long_line", []string{strings.Repeat("y", 60)}, "...\n" + strings.Repeat("y", 20)},
+		{"single_long_line", []string{strings.Repeat("y", 60) + "\n"}, "...\n" + strings.Repeat("y", 19)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
